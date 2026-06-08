@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>JIMAO — 지휘본부</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/jimao-icon.png">
+  <link rel="preload" href="assets/command-base.webp" as="image">
+  <link rel="stylesheet" href="lobby.css">
+  <script src="lobby.js" defer></script>
+</head>
+<body id="home">
+  <header class="topbar">
+    <div class="wrap topbar__inner">
+      <a class="brand" href="#home" aria-label="JIMAO 지휘본부" data-copy-label="brand">
+        <img class="brand__mark" src="assets/jimao-icon.png" width="26" height="26" alt="">
+        <span>JIMAO</span>
+      </a>
+      <nav class="navigation" aria-label="주 메뉴" data-copy-label="navigation">
+        <a href="#home" aria-current="page" data-copy="command">지휘본부</a>
+        <button type="button" data-panel="rooms" aria-haspopup="dialog" data-copy="multiplayer">JOL 멀티플레이</button>
+        <a href="#operations" data-copy="operations">작전 자료</a>
+      </nav>
+      <div class="topbar__utilities">
+        <span class="preview-status"><i aria-hidden="true"></i><span data-copy="preview">미리보기</span></span>
+        <div class="language-switch" role="group" aria-label="언어" data-copy-label="language" hidden>
+          <button class="sprite-button sprite-button--primary" type="button" data-language="ko" lang="ko" aria-pressed="true">
+            <span class="sprite-button__art" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="sprite-button__label">한국어</span>
+          </button>
+          <button class="sprite-button" type="button" data-language="en" lang="en" aria-pressed="false">
+            <span class="sprite-button__art" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="sprite-button__label">English</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 주 행동은 왼쪽에, 기지의 실루엣은 오른쪽에 배치한다. -->
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <img class="hero__art" src="assets/command-base.webp" alt="" fetchpriority="high">
+      <div class="wrap hero__inner">
+        <div class="hero__copy">
+          <p class="hero__type" data-copy="strategy">실시간 전략</p>
+          <h1 id="hero-title" data-copy="command">지휘본부</h1>
+          <p class="hero__summary" data-copy="summary">병력을 편성하고, 전장을 선택하라.</p>
+          <div class="hero__actions">
+            <button class="sprite-button sprite-button--primary" type="button" data-panel="match" aria-haspopup="dialog" aria-labelledby="quick-match-label">
+              <span class="sprite-button__art" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="sprite-button__label"><span id="quick-match-label" data-copy="quickMatch">빠른 대전</span><span class="sprite-button__arrow" aria-hidden="true">→</span></span>
+            </button>
+            <button class="sprite-button" type="button" data-panel="rooms" aria-haspopup="dialog">
+              <span class="sprite-button__art" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="sprite-button__label" data-copy="roomList">방 목록</span>
+            </button>
+          </div>
+        </div>
+        <div class="hero__caption">
+          <span class="hero__locator" aria-hidden="true">+</span>
+          <span><span data-copy="front">북부 전선</span><span class="hero__location" data-copy="base">노스리지 기지</span></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="operations wrap" id="operations" aria-labelledby="operations-title">
+      <h2 id="operations-title" data-copy="operations">작전 자료</h2>
+      <div class="operation-grid">
+        <button class="operation" type="button" data-panel="map" aria-haspopup="dialog">
+          <img src="assets/frontline.webp" alt="" width="440" height="220">
+          <span class="operation__copy"><strong data-copy="recon">전장 정찰</strong><span data-copy="reconSummary">전장 지형과 주요 경로</span></span>
+          <span class="operation__arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="operation" type="button" data-panel="training" aria-haspopup="dialog">
+          <img src="assets/training.webp" alt="" width="440" height="220">
+          <span class="operation__copy"><strong data-copy="skirmish">스커미시</strong><span data-copy="skirmishSummary">인공지능 상대와 연습</span></span>
+          <span class="operation__arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="operation" type="button" data-panel="briefing" aria-haspopup="dialog">
+          <img src="assets/briefing.webp" alt="" width="440" height="220">
+          <span class="operation__copy"><strong data-copy="briefing">작전 브리핑</strong><span data-copy="briefingSummary">노스리지 기지 작전 개요</span></span>
+          <span class="operation__arrow" aria-hidden="true">↗</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="detail" aria-labelledby="detail-title" aria-describedby="detail-summary">
+    <div class="detail__inner">
+      <p class="detail__type" data-copy="preview">미리보기</p>
+      <h2 id="detail-title"></h2>
+      <p id="detail-summary"></p>
+      <dl class="detail__items"></dl>
+      <form method="dialog">
+        <button class="sprite-button" autofocus>
+          <span class="sprite-button__art" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="sprite-button__label" data-copy="close">닫기</span>
+        </button>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>

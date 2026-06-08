@@ -1,0 +1,282 @@
+use super::*;
+use crate::rules::process_owner::{NativeRulesProcessOwner, NativeScenarioRulesPrefix};
+use crate::rules::ruleset::RuleSet;
+use crate::util::save_codec;
+use serde_json::Value;
+
+fn number(value: &Value) -> i32 {
+    i32::try_from(value.as_i64().unwrap()).unwrap()
+}
+
+fn stage<'a>(native: &'a Value, name: &str) -> &'a Value {
+    native["lifecycle"]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["name"] == name)
+        .unwrap()
+}
+
+fn assert_stage(registry: &NativeRulesRegistryState, expected: &Value) {
+    registry.validate_techno_type_order().unwrap();
+    let actual: Vec<_> = registry.techno_type_states().collect();
+    let types = expected["types"].as_array().unwrap();
+    assert_eq!(
+        actual.len(),
+        expected["global_count"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        registry.family_len(NativeTypeConstructorFamily::AircraftType),
+        expected["aircraft_count"].as_u64().unwrap() as usize
+    );
+    assert_eq!(actual.len(), types.len());
+    for ((category, id, tech_level), original) in actual.into_iter().zip(types) {
+        assert_eq!(category, ObjectCategory::Aircraft);
+        assert_eq!(id, original["id"].as_str().unwrap());
+        assert_eq!(tech_level, number(&original["tech_level"]));
+    }
+}
+
+fn registry(processed: ProcessedRulesLayers) -> NativeRulesRegistryState {
+    processed
+        .into_ini_and_native_type_construction_trace()
+        .1
+        .into_registry_state_discarding_events()
+}
+
+fn ordered_prefix(sections: &Value) -> IniFile {
+    IniFile::from_sections_for_test(sections.as_object().unwrap().iter().map(|(id, values)| {
+        let mut section = IniSection::new(id.clone());
+        for (key, value) in values.as_object().unwrap() {
+            section.set(key, value.as_str().unwrap());
+        }
+        section
+    }))
+}
+
+#[test]
+fn native_techno_lookup_uses_exact_case_and_global_allocation_chronology() {
+    let first = RulesLayerStack::new(IniFile::from_str(
+        "[VehicleTypes]\n0=SHARED\n[SHARED]\nTechLevel=12\n",
+    ))
+    .process()
+    .unwrap();
+    let tail = RulesLayerStack::new(IniFile::from_str(
+        "[BuildingTypes]\n0=SHARED\n[SHARED]\nName=Shared\n",
+    ));
+    let processed = tail
+        .process_with_fixed_art_and_registry_state(&IniFile::empty(), registry(first))
+        .unwrap();
+    let rules = RuleSet::from_processed_rules(&processed).unwrap();
+    assert_eq!(
+        rules.native_techno_type_exact("SHARED").unwrap().category,
+        ObjectCategory::Building,
+        "later-layer allocation follows Vehicle even though Process registers Buildings first"
+    );
+    assert!(rules.native_techno_type_exact("shared").is_none());
+    assert!(rules.native_techno_type_exact("MISSING").is_none());
+    assert!(
+        rules.object("shared").is_some(),
+        "broad lookup retains its old contract"
+    );
+
+    let lazy = RulesLayerStack::new(IniFile::from_str(
+        "[VehicleTypes]\n0=VEH\n[InfantryTypes]\n0=SHARED\n\
+         [VEH]\nDeploysInto=SHARED\n[SHARED]\nTechLevel=7\n",
+    ))
+    .process()
+    .unwrap();
+    let rules = RuleSet::from_processed_rules(&lazy).unwrap();
+    let infantry = rules
+        .type_handle_in_category(ObjectCategory::Infantry, "SHARED")
+        .unwrap();
+    assert!(
+        rules
+            .animation_sequence_by_handle(infantry)
+            .unwrap()
+            .infantry_action(0)
+            .is_some(),
+        "a same-named Building cannot replace the InfantryType's bank"
+    );
+    assert_eq!(
+        rules.native_techno_type_exact("SHARED").unwrap().category,
+        ObjectCategory::Building,
+        "lazy allocation is recorded at its existing find-or-allocate owner"
+    );
+}
+
+#[test]
+fn native_techno_lookup_does_not_alias_unrepresentable_truncated_duplicates() {
+    let long = "ABCDEFGHIJKLMNOPQRSTUVWX_suffix";
+    let stored = abstract_type_stored_id(long);
+    let processed = RulesLayerStack::new(IniFile::from_str(&format!(
+        "[InfantryTypes]\n0={stored}\n[AircraftTypes]\n0={long}\n1={long}\n\
+         [{stored}]\nTechLevel=4\n"
+    )))
+    .process()
+    .unwrap();
+    let rules = RuleSet::from_processed_rules(&processed).unwrap();
+
+    assert_eq!(
+        rules.native_techno_type_exact(&stored).unwrap().category,
+        ObjectCategory::Infantry
+    );
+    let tail = RulesLayerStack::new(IniFile::from_str(&format!("[AircraftTypes]\n2={long}\n")))
+        .process_with_fixed_art_and_registry_state(&IniFile::empty(), registry(processed))
+        .unwrap();
+    let rules = RuleSet::from_processed_rules(&tail).unwrap();
+    assert!(
+        rules.object(&stored).is_some(),
+        "legacy projection still parses"
+    );
+    assert!(
+        rules.native_techno_type_exact(&stored).is_none(),
+        "the last native match is ambiguous; do not fall back to the earlier Infantry"
+    );
+    let mut state = registry(tail);
+    assert!(
+        state
+            .consume_outgoing_type_tech_levels([(ObjectCategory::Aircraft, stored, 1,)])
+            .is_err(),
+        "retirement cannot transfer a runtime value onto ambiguous native stored IDs"
+    );
+}
+
+#[test]
+fn saved_global_techno_order_rejects_bad_slots_missing_members_and_duplicates() {
+    for corruption in [0, 1, 2, 3] {
+        let mut processed =
+            RulesLayerStack::new(IniFile::from_str("[AircraftTypes]\n0=ORCA\n1=BEAG\n"))
+                .process()
+                .unwrap();
+        let order = &mut processed
+            .native_type_construction_trace
+            .registry_state
+            .techno_type_order;
+        match corruption {
+            0 => order[0].1 = 10,
+            1 => {
+                order.pop();
+            }
+            2 => order[1] = order[0],
+            _ => order[0].0 = RulesTypeFamily::Animation,
+        }
+        assert!(processed.validate_saved_state().is_err());
+        assert!(RuleSet::from_processed_rules(&processed).is_err());
+    }
+}
+
+#[test]
+fn outgoing_tech_level_transfer_is_exact_and_atomic() {
+    let processed = RulesLayerStack::new(IniFile::from_str(
+        "[AircraftTypes]\n0=ORCA\n1=BEAG\n[ORCA]\nTechLevel=3\n[BEAG]\nTechLevel=11\n",
+    ))
+    .process()
+    .unwrap();
+    let mut state = registry(processed);
+    for (category, bad_id) in [
+        (ObjectCategory::Aircraft, "orca"),
+        (ObjectCategory::Aircraft, "MISSING"),
+        (ObjectCategory::Vehicle, "BEAG"),
+    ] {
+        let before: Vec<_> = state
+            .techno_type_states()
+            .map(|(category, id, value)| (category, id.to_owned(), value))
+            .collect();
+        assert!(
+            state
+                .consume_outgoing_type_tech_levels([
+                    (ObjectCategory::Aircraft, "ORCA".to_owned(), 99),
+                    (category, bad_id.to_owned(), 1),
+                ])
+                .is_err()
+        );
+        assert_eq!(
+            state
+                .techno_type_states()
+                .map(|(category, id, value)| (category, id.to_owned(), value))
+                .collect::<Vec<_>>(),
+            before,
+            "an invalid later identity must not partially transfer the first value"
+        );
+    }
+}
+
+#[test]
+fn rules_hash_and_saved_projection_cover_retained_values_and_global_type_order() {
+    let with_current_value = |value| {
+        let initial = RulesLayerStack::new(IniFile::from_str(
+            "[AircraftTypes]\n0=ORCA\n[ORCA]\nTechLevel=3\n",
+        ))
+        .process()
+        .unwrap();
+        let mut state = registry(initial);
+        state
+            .consume_outgoing_type_tech_levels([(
+                ObjectCategory::Aircraft,
+                "ORCA".to_owned(),
+                value,
+            )])
+            .unwrap();
+        RulesLayerStack::new(IniFile::from_str("[ORCA]\nName=Harrier\n"))
+            .process_with_fixed_art_and_registry_state(&IniFile::empty(), state)
+            .unwrap()
+    };
+    let first = with_current_value(11);
+    let second = with_current_value(13);
+    assert_eq!(first.content_hash(), second.content_hash());
+    let first_rules = RuleSet::from_processed_rules(&first).unwrap();
+    assert_ne!(
+        first_rules.simulation_config_hash(),
+        RuleSet::from_processed_rules(&second)
+            .unwrap()
+            .simulation_config_hash(),
+        "runtime handoff changes retained fields independently of the compatibility INI"
+    );
+    let restored: ProcessedRulesLayers =
+        save_codec::deserialize(&save_codec::serialize(&first).unwrap()).unwrap();
+    assert_eq!(
+        RuleSet::from_processed_rules(&restored)
+            .unwrap()
+            .simulation_config_hash(),
+        first_rules.simulation_config_hash()
+    );
+
+    let with_first_category = |registry_name| {
+        let initial =
+            RulesLayerStack::new(IniFile::from_str(&format!("[{registry_name}]\n0=SHARED\n")))
+                .process()
+                .unwrap();
+        let processed = RulesLayerStack::new(IniFile::from_str(
+            "[VehicleTypes]\n0=SHARED\n[BuildingTypes]\n0=SHARED\n[SHARED]\nTechLevel=3\n",
+        ))
+        .process_with_fixed_art_and_registry_state(&IniFile::empty(), registry(initial))
+        .unwrap();
+        RuleSet::from_processed_rules(&processed).unwrap()
+    };
+    let vehicle_first = with_first_category("VehicleTypes");
+    let building_first = with_first_category("BuildingTypes");
+    assert_eq!(
+        vehicle_first.source_ini_hash(),
+        building_first.source_ini_hash()
+    );
+    assert_ne!(
+        vehicle_first.simulation_config_hash(),
+        building_first.simulation_config_hash(),
+        "native106 can distinguish allocation histories with identical current projection text"
+    );
+    assert_eq!(
+        vehicle_first
+            .native_techno_type_exact("SHARED")
+            .unwrap()
+            .category,
+        ObjectCategory::Building,
+    );
+    assert_eq!(
+        building_first
+            .native_techno_type_exact("SHARED")
+            .unwrap()
+            .category,
+        ObjectCategory::Vehicle,
+    );
+}

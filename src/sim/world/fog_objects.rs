@@ -1,0 +1,947 @@
+#[cfg(all(test, tests_sim_world_c_o))]
+use super::Simulation;
+use super::UninitContext;
+use crate::map::entities::EntityCategory;
+use crate::map::resolved_terrain::NativeCellQuery;
+use crate::sim::anim_class::AnimStore;
+use crate::sim::entity_store::EntityStore;
+use crate::sim::intern::InternedId;
+use crate::sim::intern::StringInterner;
+use crate::sim::movement::ground_pose::position_world_coord;
+use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::occupancy::{CellObjectMember, entity_occupancy_cells};
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::vision::FogState;
+use crate::sim::vision::{FoggedDrawKind, FoggedDrawRecord, FrozenBuilding};
+use crate::sim::world::FrameChannel;
+use crate::sim::world::LifecycleOutput;
+use crate::sim::world::TypeTechLevels;
+use crate::sim::world::cell_content::cell_objects;
+use crate::sim::world::cell_content::next_cell_object;
+use crate::sim::world::world_commands::object_deselect;
+
+pub(crate) fn fog_cell(
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    anims: &AnimStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    viewer: InternedId,
+    cell: (u16, u16),
+    mut context: UninitContext<'_>,
+) {
+    if !session.game_options().fog_of_war {
+        return;
+    }
+    for rung in 0..8i16 {
+        let candidate = {
+            let Some(terrain) = context.terrain().or(resolved_terrain) else {
+                return;
+            };
+            let cells = NativeCellQuery::canonical(terrain);
+            let identity = cells.lookup((
+                (cell.0 as i16).wrapping_add(rung),
+                (cell.1 as i16).wrapping_add(rung),
+            ));
+            let level = i16::from(cells.ground_fields(identity).0 as i8);
+            if level < 2 * rung - 1 || level > 2 * rung + 1 {
+                continue;
+            }
+            let coord = cells.coord(identity);
+            let candidate = (coord.0 as u16, coord.1 as u16);
+            if fog.is_cell_object_fogged(viewer, candidate, Some(&cells)) {
+                continue;
+            }
+            fog.set_cell_object_fogged(viewer, candidate, Some(&cells), true);
+            candidate
+        };
+        let mut member =
+            cell_objects(occupancy, terrain_objects, candidate, MovementLayer::Ground).next();
+        while let Some(current) = member {
+            if let CellObjectMember::Entity(id) = current {
+                match entities.get(id).map(|entity| entity.category()) {
+                    Some(EntityCategory::Structure) => {
+                        freeze_building_in_fog(
+                            entities,
+                            anims,
+                            interner,
+                            type_tech_levels,
+                            session,
+                            fog,
+                            lifecycle_outputs,
+                            resolved_terrain,
+                            viewer,
+                            id,
+                            true,
+                            context.reborrow(),
+                        );
+                    }
+                    Some(
+                        EntityCategory::Infantry | EntityCategory::Unit | EntityCategory::Aircraft,
+                    ) => {
+                        deselect_fogged_object(entities, session, lifecycle_outputs, viewer, id);
+                    }
+                    _ => {}
+                }
+            }
+
+            member = next_cell_object(
+                playfield_bounds,
+                playfield_size_height,
+                occupancy,
+                &*entities,
+                terrain_objects,
+                resolved_terrain,
+                current,
+            );
+        }
+    }
+}
+
+pub(super) fn freeze_building_in_fog(
+    entities: &mut EntityStore,
+    anims: &AnimStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    viewer: InternedId,
+    id: u64,
+    visible: bool,
+    context: UninitContext<'_>,
+) {
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    let footprint = entity_occupancy_cells(entity);
+    let Some(terrain) = context.terrain().or(resolved_terrain) else {
+        return;
+    };
+    let cells = NativeCellQuery::canonical(terrain);
+    if !footprint
+        .iter()
+        .all(|&cell| fog.is_cell_object_fogged(viewer, cell, Some(&cells)))
+    {
+        return;
+    }
+    let rules = context.rules();
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
+        return;
+    };
+    let location = position_world_coord(&entity.position);
+    let origin = cells.lookup_world(location.x, location.y);
+    let slots = *entity.building_art.anim_slots();
+    let mut records = vec![FoggedDrawRecord {
+        kind: FoggedDrawKind::Building,
+        type_ref: entity.type_ref(),
+        frame: crate::sim::building_art::current_body_frame(
+            entity,
+            object,
+            rules,
+            type_tech_levels.get(object),
+        ),
+        no_zshape: object.firestorm_wall
+            || (object.laser_fence && matches!(entity.building_body_state(), Some(8 | 12))),
+        z_adjust: 0,
+    }];
+    for anim in slots.into_iter().flatten().filter_map(|id| anims.get(id)) {
+        let start = rules
+            .art()
+            .anim_runtime_config(interner.resolve(anim.type_id()))
+            .map_or(0, |config| config.start);
+        records.push(FoggedDrawRecord {
+            kind: FoggedDrawKind::Animation,
+            type_ref: anim.type_id(),
+            frame: anim.runtime().current_frame.wrapping_add(start),
+            no_zshape: false,
+            z_adjust: anim.z_adjust(),
+        });
+    }
+    let drawing = FrozenBuilding {
+        owner: entity.owner(),
+        location,
+        level: i32::from(cells.ground_fields(origin).0 as i8),
+
+        visible: visible && !object.is_1x1_with_undeploy() && entity.building_cloak_stage() != 15,
+        records,
+    };
+    deselect_fogged_object(entities, session, lifecycle_outputs, viewer, id);
+    fog.set_object_fogged(viewer, id, true);
+    for anim in slots.into_iter().flatten() {
+        fog.set_object_fogged(viewer, anim, true);
+    }
+    fog.insert_frozen_building(viewer, id, footprint, drawing);
+}
+
+pub(crate) fn clean_fog(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    viewer: InternedId,
+    cell: (u16, u16),
+    context: UninitContext<'_>,
+) {
+
+    if !session.game_options().fog_of_war {
+        return;
+    }
+    fog.note_shared_write();
+    for rung in 0..7i16 {
+        let candidate = {
+            let Some(terrain) = context.terrain().or(resolved_terrain) else {
+                return;
+            };
+            let cells = NativeCellQuery::canonical(terrain);
+            let identity = cells.lookup((
+                (cell.0 as i16).wrapping_add(rung),
+                (cell.1 as i16).wrapping_add(rung),
+            ));
+            let level = i16::from(cells.ground_fields(identity).0 as i8);
+            if level < 2 * rung - 1 || level > 2 * rung + 1 {
+                continue;
+            }
+            let coord = cells.coord(identity);
+            let candidate = (coord.0 as u16, coord.1 as u16);
+            fog.set_cell_object_fogged(viewer, candidate, Some(&cells), false);
+            candidate
+        };
+        for record in fog.clear_fogged_objects_at(viewer, candidate.0, candidate.1) {
+            let Some(drawing) = record.drawing else {
+                continue;
+            };
+
+            let current = {
+                let terrain = context.terrain().or(resolved_terrain).unwrap();
+                let cells = NativeCellQuery::canonical(terrain);
+                let identity = cells.lookup_world(drawing.location.x, drawing.location.y);
+                let coord = cells.coord(identity);
+                occupancy.first_building_on_layer(
+                    coord.0 as u16,
+                    coord.1 as u16,
+                    MovementLayer::Ground,
+                )
+            };
+            if let Some(id) = current {
+                fog.set_object_fogged(viewer, id, false);
+                if let Some(entity) = entities.get(id) {
+                    for anim in entity.building_art.anim_slots().iter().flatten() {
+                        fog.set_object_fogged(viewer, *anim, false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn deselect_fogged_object(
+    entities: &mut EntityStore,
+    session: &ScenarioSession,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    viewer: InternedId,
+    id: u64,
+) {
+    if session.current_house() != Some(viewer) {
+        return;
+    }
+    object_deselect(entities, lifecycle_outputs, id);
+}
+
+#[cfg(all(test, tests_sim_world_c_o))]
+mod tests {
+    use super::*;
+    use crate::rules::ini_parser::IniFile;
+    use crate::rules::ruleset::RuleSet;
+    use crate::sim::snapshot::GameSnapshot;
+    use crate::sim::world::FrameEffects;
+
+    fn world() -> (Simulation, RuleSet, InternedId) {
+        let rules = RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str("[BuildingTypes]\n0=DEPOT\n[DEPOT]\nStrength=100\nImage=DEPOT\n[InfantryTypes]\n0=SCOUT\n[SCOUT]\nStrength=100\nSight=4\n"),
+            &IniFile::from_str("[DEPOT]\nFoundation=2x2\n"),
+        )
+        .unwrap();
+        let mut sim = Simulation::with_seed(31);
+        crate::sim::world::sim_construction::intern_rule_type_ids(&mut sim.interner, &rules);
+        crate::sim::world::sim_construction::resolve_type_handles(
+            &mut sim.interner,
+            &mut sim.rule_handles,
+            &rules,
+        );
+        let viewer = sim.interner.intern("Player");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                viewer, 0, None, true, 0, 10,
+            ));
+        let other = sim.interner.intern("Other");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                other, 0, None, false, 0, 10,
+            ));
+        sim.session.set_current_house_for_test(Some(viewer));
+        sim.session.game_options_mut_for_test().fog_of_war = true;
+        sim.fog.set_width_for_test(32);
+        sim.fog.set_height_for_test(32);
+        let cells = (0..32)
+            .flat_map(|y| {
+                (0..32).map(move |x| {
+                    super::super::lifecycle_tests::common_raw_terrain_cell(x, y, 0, false)
+                })
+            })
+            .collect();
+        crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map(
+            &mut sim.terrain_objects,
+            &mut sim.houses,
+            &mut sim.movement_pass_cache,
+            &mut sim.resolved_terrain,
+            &mut sim.shared_cell_dummy,
+            &mut sim.real_cell_bridge_flags_0x1180,
+            &mut sim.dynamic_terrain_cells,
+            &mut sim.ice_cracks,
+            crate::map::resolved_terrain::ResolvedTerrainGrid::from_cells(32, 32, cells),
+        );
+        (sim, rules, viewer)
+    }
+
+    fn place(sim: &mut Simulation, rules: &RuleSet) -> u64 {
+        let id = sim
+            .construct_object_limbo_at_height(
+                "DEPOT",
+                "Other",
+                12,
+                12,
+                0,
+                0,
+                rules,
+                &mut FrameEffects::default(),
+            )
+            .unwrap();
+        sim.substrate
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .position
+            .put_location(crate::sim::components::DriveCoord {
+                x: 12 * 256 + 128,
+                y: 12 * 256 + 128,
+                z: 0,
+            });
+        sim.reveal_entity_with_rules(id, rules);
+        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        entity.finish_building_construction_for_test();
+        entity.seldom.selection.set_selected_for_test(true);
+        id
+    }
+
+    #[test]
+    fn automatic_shroud_growth_reaches_the_map_without_fog_and_preserves_saved_cadence() {
+        let (mut sim, mut rules, viewer) = world();
+        *sim.playfield_bounds = Some(
+            crate::sim::cell_rect::PlayfieldBounds::from_normalized_local_size(16, 0, 0, 16, 16),
+        );
+        *sim.playfield_size_height = Some(16);
+        rules.general = RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str("[AudioVisual]\nShroudGrow=yes\nShroudRate=4\n"),
+            &IniFile::empty(),
+        )
+        .unwrap()
+        .general;
+        sim.session.game_options_mut_for_test().fog_of_war = false;
+        sim.fog.set_ground_bits_for_test(viewer, 10, 10, 8);
+        sim.fog.set_ground_bits_for_test(viewer, 11, 10, 24);
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+        assert!(!sim.fog.is_ground_unshrouded(viewer, 10, 10));
+        assert!(sim.fog.is_ground_unshrouded(viewer, 11, 10));
+        let timer = crate::sim::timer::CdTimer::started(0, 3600);
+        assert_eq!(sim.session.shroud_growth_timer(), timer);
+        let saved = GameSnapshot::save(&sim, 0, 0, "shroud", 0);
+        let mut restored = GameSnapshot::load(&saved).unwrap().sim;
+        restored.session.set_binary_frame_for_test(3599);
+        restored.advance_tick(&[], Some(&rules), None, None, 67);
+        assert_eq!(restored.session.shroud_growth_timer(), timer);
+        assert!(restored.fog.is_ground_unshrouded(viewer, 11, 10));
+        restored.advance_tick(&[], Some(&rules), None, None, 67);
+        assert_eq!(restored.session.shroud_growth_timer().start_frame(), 3600);
+        assert!(!restored.fog.is_ground_unshrouded(viewer, 11, 10));
+    }
+
+    #[test]
+    fn disabled_zero_and_unordered_shroud_growth_do_not_rearm_the_timer() {
+        let (mut sim, mut rules, _) = world();
+        sim.session.set_binary_frame_for_test(7);
+        let initial = sim.session.shroud_growth_timer();
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert_eq!(sim.session.shroud_growth_timer(), initial);
+        rules.general.shroud_grow = true;
+        rules.general.shroud_rate = crate::util::native_x87::NativeF64Bits::POSITIVE_ZERO;
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert_eq!(sim.session.shroud_growth_timer(), initial);
+        rules.general.shroud_rate =
+            crate::util::native_x87::NativeF64Bits::from_bits(f64::NAN.to_bits());
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert_eq!(sim.session.shroud_growth_timer(), initial);
+        rules.general.shroud_rate = crate::rules::ruleset::default_shroud_rate();
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert_eq!(
+            sim.session.shroud_growth_timer(),
+            crate::sim::timer::CdTimer::started(7, 3600)
+        );
+    }
+
+    #[test]
+    fn frozen_foundation_survives_damage_destruction_and_load_until_revealed() {
+        let (mut sim, rules, viewer) = world();
+        let id = place(&mut sim, &rules);
+        let mut context = UninitContext::new(&rules);
+        for cell in [(12, 12), (13, 12), (12, 13)] {
+            fog_cell(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &sim.substrate.anims,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.fog,
+                &mut sim.lifecycle_outputs,
+                sim.resolved_terrain.as_ref(),
+                viewer,
+                cell,
+                context.reborrow(),
+            );
+            assert!(sim.fog.fogged_objects().is_empty());
+        }
+        fog_cell(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &sim.session,
+            &mut sim.fog,
+            &mut sim.lifecycle_outputs,
+            sim.resolved_terrain.as_ref(),
+            viewer,
+            (13, 13),
+            context.reborrow(),
+        );
+        let record = sim.fog.fogged_objects().values().next().unwrap().clone();
+        assert_eq!(sim.fog.fogged_objects().len(), 1);
+        assert_eq!(record.occupied_cells.len(), 4);
+        assert!(
+            !sim.substrate
+                .entities
+                .get(id)
+                .unwrap()
+                .seldom
+                .selection
+                .is_selected()
+        );
+        assert!(sim.fog.is_object_fogged(viewer, id));
+        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        entity.health.set(1);
+        assert_ne!(
+            record.drawing.as_ref().unwrap().records[0].frame,
+            crate::sim::building_art::current_body_frame(
+                entity,
+                rules.object("DEPOT").unwrap(),
+                &rules,
+                0,
+            ),
+        );
+        sim.uninit_with_context(id, context.reborrow());
+        sim.flush_pending_delete();
+        assert!(!sim.fog.is_object_fogged(viewer, id));
+        assert_eq!(sim.fog.fogged_objects().values().next(), Some(&record));
+
+        let terrain = sim.resolved_terrain.as_ref().unwrap().clone();
+        let bytes = GameSnapshot::save(&sim, 0, 0, "frozen_building", 0);
+        let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
+        crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map(
+            &mut restored.terrain_objects,
+            &mut restored.houses,
+            &mut restored.movement_pass_cache,
+            &mut restored.resolved_terrain,
+            &mut restored.shared_cell_dummy,
+            &mut restored.real_cell_bridge_flags_0x1180,
+            &mut restored.dynamic_terrain_cells,
+            &mut restored.ice_cracks,
+            terrain,
+        );
+        crate::sim::world::sim_construction::resolve_type_handles(
+            &mut restored.interner,
+            &mut restored.rule_handles,
+            &rules,
+        );
+        assert_eq!(restored.fog.fogged_objects().values().next(), Some(&record));
+        let replacement = place(&mut restored, &rules);
+        assert_eq!(restored.fog.fogged_objects().values().next(), Some(&record));
+        assert!(restored.fog.is_object_fogged(viewer, replacement));
+        clean_fog(
+            &restored.substrate.occupancy,
+            &restored.substrate.entities,
+            &restored.session,
+            &mut restored.fog,
+            restored.resolved_terrain.as_ref(),
+            viewer,
+            (12, 12),
+            context,
+        );
+        assert!(restored.fog.fogged_objects().is_empty());
+        assert!(!restored.fog.is_object_fogged(viewer, replacement));
+        for cell in &record.occupied_cells {
+            assert!(
+                restored
+                    .fog
+                    .fogged_object_cells()
+                    .get(&(viewer, cell.0, cell.1))
+                    .is_none_or(Vec::is_empty)
+            );
+        }
+    }
+    #[test]
+    fn building_placed_in_existing_fog_stays_hidden_until_revealed() {
+        let (mut sim, rules, viewer) = world();
+        let mut context = UninitContext::new(&rules);
+        for cell in [(12, 12), (13, 12), (12, 13), (13, 13)] {
+            fog_cell(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &sim.substrate.anims,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.fog,
+                &mut sim.lifecycle_outputs,
+                sim.resolved_terrain.as_ref(),
+                viewer,
+                cell,
+                context.reborrow(),
+            );
+        }
+        assert!(sim.fog.fogged_objects().is_empty());
+        let building = place(&mut sim, &rules);
+        assert!(sim.fog.is_object_fogged(viewer, building));
+        let record = sim.fog.fogged_objects().values().next().unwrap();
+        assert!(!record.drawing.as_ref().unwrap().visible);
+        assert_eq!(record.occupied_cells.len(), 4);
+        clean_fog(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.session,
+            &mut sim.fog,
+            sim.resolved_terrain.as_ref(),
+            viewer,
+            (12, 12),
+            context,
+        );
+        assert!(!sim.fog.is_object_fogged(viewer, building));
+        assert!(sim.fog.fogged_objects().is_empty());
+    }
+
+    #[test]
+    fn regrowth_after_scout_leaves_freezes_building_on_the_native_timer() {
+        let (mut sim, rules, viewer) = world();
+        let building = place(&mut sim, &rules);
+        let scout = sim
+            .construct_object_limbo_at_height(
+                "SCOUT",
+                "Player",
+                12,
+                12,
+                0,
+                0,
+                &rules,
+                &mut FrameEffects::default(),
+            )
+            .unwrap();
+        sim.substrate
+            .entities
+            .get_mut(scout)
+            .unwrap()
+            .position
+            .put_location(crate::sim::components::DriveCoord {
+                x: 12 * 256 + 128,
+                y: 12 * 256 + 128,
+                z: 0,
+            });
+        sim.reveal_entity_with_rules(scout, &rules);
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert!(
+            !sim.fog.is_object_fogged(viewer, building),
+            "live scout protects the building"
+        );
+        let deadline = sim.session.fog_regrow_timer().duration();
+        assert!(deadline > 0);
+        sim.techno_limbo_with_context(scout, UninitContext::new(&rules));
+        sim.session.set_binary_frame_for_test(deadline as u32 - 1);
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert!(!sim.fog.is_object_fogged(viewer, building));
+        sim.session.set_binary_frame_for_test(deadline as u32);
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+
+        assert!(sim.fog.is_cell_object_fogged(viewer, (8, 12), None));
+        assert!(!sim.fog.is_object_fogged(viewer, building));
+        for period in 2..=5 {
+            sim.session
+                .set_binary_frame_for_test((period * deadline) as u32);
+            crate::sim::world::shroud_refresh::tick_fog_regrowth(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &sim.substrate.display,
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &sim.substrate.anims,
+                &mut sim.substrate.discovery_follow_ups,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &mut sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_outputs,
+                &mut sim.houses,
+                &mut sim.reveal_viewers,
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &mut sim.native_allocated_cell_cursor,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                UninitContext::new(&rules),
+            );
+        }
+        assert!(sim.fog.is_object_fogged(viewer, building));
+        assert_eq!(sim.session.fog_regrow_timer().start_frame(), 5 * deadline);
+        assert_eq!(sim.fog.fogged_objects().len(), 1);
+    }
+    #[test]
+    fn fog_records_and_timer_do_not_depend_on_the_local_viewer() {
+        let make_peer = || {
+            let (mut sim, rules, viewer) = world();
+
+            sim.session
+                .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Skirmish);
+
+            sim.session.game_options_mut_for_test().short_game = false;
+            let remote = sim.interner.intern("Remote");
+            sim.houses
+                .register(crate::sim::house_state::HouseState::new(
+                    remote, 0, None, true, 0, 10,
+                ));
+            let building = place(&mut sim, &rules);
+            for (owner, x, y) in [("Player", 12, 10), ("Remote", 24, 24)] {
+                let scout = sim
+                    .construct_object_limbo_at_height(
+                        "SCOUT",
+                        owner,
+                        x,
+                        y,
+                        0,
+                        0,
+                        &rules,
+                        &mut FrameEffects::default(),
+                    )
+                    .unwrap();
+                sim.substrate
+                    .entities
+                    .get_mut(scout)
+                    .unwrap()
+                    .position
+                    .put_location(crate::sim::components::DriveCoord {
+                        x: i32::from(x) * 256 + 128,
+                        y: i32::from(y) * 256 + 128,
+                        z: 0,
+                    });
+                sim.reveal_entity_with_rules(scout, &rules);
+            }
+            for house in [viewer, remote] {
+                sim.fog.reveal_forced_map_cell(house, (20, 20), None);
+            }
+            (sim, rules, viewer, remote, building)
+        };
+        let (mut first, rules, viewer, remote, building) = make_peer();
+        let (mut second, _, _, _, _) = make_peer();
+        second.session.set_current_house_for_test(Some(remote));
+        assert_eq!(first.state_hash(), second.state_hash());
+        crate::sim::world::shroud_refresh::initialize_fog_of_war(
+            first.playfield_bounds(),
+            first.playfield_size_height(),
+            &first.substrate.occupancy,
+            &mut first.substrate.entities,
+            &first.substrate.anims,
+            &first.interner,
+            &first.type_tech_levels,
+            &first.terrain_objects,
+            &first.session,
+            &mut first.fog,
+            &mut first.lifecycle_outputs,
+            &first.houses,
+            &first.reveal_viewers,
+            first.resolved_terrain.as_ref(),
+            &mut first.native_allocated_cell_cursor,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::initialize_fog_of_war(
+            second.playfield_bounds(),
+            second.playfield_size_height(),
+            &second.substrate.occupancy,
+            &mut second.substrate.entities,
+            &second.substrate.anims,
+            &second.interner,
+            &second.type_tech_levels,
+            &second.terrain_objects,
+            &second.session,
+            &mut second.fog,
+            &mut second.lifecycle_outputs,
+            &second.houses,
+            &second.reveal_viewers,
+            second.resolved_terrain.as_ref(),
+            &mut second.native_allocated_cell_cursor,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            first.playfield_bounds(),
+            first.playfield_size_height(),
+            first.object_placement_scope_depth(),
+            &first.substrate.display,
+            &first.substrate.occupancy,
+            &mut first.substrate.entities,
+            &first.substrate.anims,
+            &mut first.substrate.discovery_follow_ups,
+            &first.interner,
+            &first.type_tech_levels,
+            &first.terrain_objects,
+            &mut first.session,
+            &mut first.fog,
+            &first.house_alliances,
+            &mut first.lifecycle_outputs,
+            &mut first.houses,
+            &mut first.reveal_viewers,
+            &first.path_grid,
+            &first.resolved_terrain,
+            &mut first.native_allocated_cell_cursor,
+            &mut first.dirty_cells,
+            &mut first.power_states,
+            &first.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            second.playfield_bounds(),
+            second.playfield_size_height(),
+            second.object_placement_scope_depth(),
+            &second.substrate.display,
+            &second.substrate.occupancy,
+            &mut second.substrate.entities,
+            &second.substrate.anims,
+            &mut second.substrate.discovery_follow_ups,
+            &second.interner,
+            &second.type_tech_levels,
+            &second.terrain_objects,
+            &mut second.session,
+            &mut second.fog,
+            &second.house_alliances,
+            &mut second.lifecycle_outputs,
+            &mut second.houses,
+            &mut second.reveal_viewers,
+            &second.path_grid,
+            &second.resolved_terrain,
+            &mut second.native_allocated_cell_cursor,
+            &mut second.dirty_cells,
+            &mut second.power_states,
+            &second.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        assert!(!first.fog.is_object_fogged(viewer, building));
+        assert!(first.fog.is_object_fogged(remote, building));
+
+        let fog_hash = |sim: &Simulation| {
+            sim.hash_owner_diagnostics_for_test()
+                .into_iter()
+                .find(|(name, _)| *name == "fog_alliances")
+                .unwrap()
+                .1
+        };
+        assert_eq!(fog_hash(&first), fog_hash(&second));
+        assert_eq!(
+            first.session.fog_regrow_timer(),
+            second.session.fog_regrow_timer()
+        );
+    }
+}

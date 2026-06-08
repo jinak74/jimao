@@ -1,0 +1,147 @@
+use crate::rules::overlay_types::OverlayTypeRegistry;
+use crate::rules::ruleset::RuleSet;
+use crate::sim::mission::authority::LiveReadyInputProvider;
+use crate::sim::mission::authority::mission_queue_exact;
+use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::passenger::{DepartureRoute, depart_cargo_head};
+use crate::sim::radio::{self, RadioMessage, RadioResponse};
+use crate::sim::world::house_is_human_player;
+use crate::sim::world::{FrameEffects, SimSoundEvent, Simulation};
+use crate::util::native_x87::{
+    MaskedX87Chop53 as X87, MaskedX87Ordering as Ordering, NativeF64Bits,
+};
+
+pub(super) fn mission_repair(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    hospital: u64,
+    registry: Option<&OverlayTypeRegistry>,
+    effects: &mut FrameEffects<'_>,
+) -> i32 {
+    let now = sim.session.binary_frame();
+
+    let type_ammo = sim
+        .substrate
+        .entities
+        .get(hospital)
+        .and_then(|building| sim.object_type(building.type_ref(), rules))
+        .map_or(-1, |object| object.ammo);
+    let Some(building) = sim.substrate.entities.get_mut(hospital) else {
+        return 1;
+    };
+    let state = building.mission.handler_state();
+    if state == 0 {
+
+        building.mission.set_handler_state(2);
+        building.mission_leaf.set_building_ready_latch(0);
+        building
+            .mission_leaf
+            .start_building_repair_progress(now as i32);
+        if let Some(ammo) = building.ammo_mut()
+            && type_ammo != -1
+            && ammo.add(-1) < 0
+        {
+            ammo.empty();
+        }
+    } else if state == 2 {
+        let progress = building
+            .mission_leaf
+            .advance_building_repair_progress(now as i32);
+
+        let threshold = X87::mul(
+            X87::load_f64(NativeF64Bits::from_bits(
+                rules.general.infantry_repair_rate.to_bits(),
+            )),
+            X87::load_i32(900),
+        );
+        if X87::compare(threshold, X87::load_i32(progress)) == Ordering::Greater {
+            return 1;
+        }
+        building.mission_leaf.set_building_ready_latch(0);
+        building.mission_leaf.reset_building_repair_progress();
+        let response =
+            radio::transmit_to_contact(sim, hospital, RadioMessage::RepairTick, rules, effects);
+        if matches!(
+            response,
+            RadioResponse::Negatory
+                | RadioResponse::InsufficientFunds
+                | RadioResponse::RepairComplete
+        ) {
+            if response == RadioResponse::RepairComplete
+                && let Some(building) = sim.substrate.entities.get(hospital)
+                && house_is_human_player(&sim.session, &sim.houses, building.owner())
+            {
+
+                sim.sound_events.emit(SimSoundEvent::UnitRepaired {
+                    owner: building.owner(),
+                    owner_admitted: true,
+                    radar: crate::sim::radar::RadarEventRequest::new(
+                        crate::sim::radar::RadarEventType::UnitRepaired,
+                        building.position.rx(),
+                        building.position.ry(),
+                    ),
+                });
+                if let Some(sound_id) = rules.crate_rules.heal_crate_sound.as_deref() {
+                    let coordinate =
+                        crate::sim::movement::ground_pose::position_world_coord(&building.position);
+                    sim.sound_events.emit(SimSoundEvent::voc_at_world_coord(
+                        rules.sound_name(sound_id),
+                        crate::sim::anim_class::AnimWorldCoord {
+                            x: coordinate.x,
+                            y: coordinate.y,
+                            z: coordinate.z,
+                        },
+                    ));
+                }
+
+                effects.flush_sound(|| sim.client_world(), rules);
+            }
+
+            let _ = depart_cargo_head(
+                sim,
+                rules,
+                hospital,
+                DepartureRoute::Hospital,
+                |sim, patient, effects| {
+                    let _ = crate::sim::production::exit_produced_object(
+                        sim,
+                        rules,
+                        hospital,
+                        patient,
+                        (0, 0),
+                        registry,
+                        effects,
+                    );
+                    Ok(())
+                },
+                effects,
+            );
+            if response != RadioResponse::InsufficientFunds {
+                let _ = mission_queue_exact(
+                    &sim.substrate.occupancy,
+                    &mut sim.substrate.entities,
+                    &sim.interner,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    sim.session.binary_frame(),
+                    hospital,
+                    MissionId::from_known(MissionType::Guard),
+                    0,
+                    now,
+                    &LiveReadyInputProvider { rules },
+                );
+            }
+        }
+        return 1;
+    }
+
+    sim.substrate.entities.get(hospital).map_or(1, |building| {
+        rules.mission_control.rate_frames(
+            building
+                .mission
+                .current()
+                .known()
+                .unwrap_or(MissionType::Repair),
+        )
+    })
+}

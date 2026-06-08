@@ -1,0 +1,15 @@
+
+[paths]
+ra2_dir = "C:/Westwood/RA2"
+
+[ini]
+profile = "yr" # yr | auto | custom
+
+[graphics]
+extra_animations = true   # cosmetic effects: water/ore sparkles (future: laser pulses, particle trails)
+translucent_fog = false   # show terrain through fog; unseen enemy objects remain concealed
+high_terrain_building_lift = false   # true draws buildings on terrain level 15+ at their tile row; the original game draws them 1-2 px lower
+
+[gameplay]
+input_delay_ticks = 15
+pause_on_focus_loss = false   # true freezes a running match (sim and message clock) while the window is in the background, like the original game. A deactivated window silences audio either way.

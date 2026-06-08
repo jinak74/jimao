@@ -1,0 +1,112 @@
+use super::{SimSoundEvent, Simulation};
+use crate::map::entities::EntityCategory;
+use crate::rules::ruleset::RuleSet;
+use crate::sim::houses::Houses;
+use crate::sim::intern::StringInterner;
+use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
+
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct MoveSoundState {
+    active: bool,
+    countdown: i32,
+}
+
+impl MoveSoundState {
+    pub fn is_active(self) -> bool {
+        self.active
+    }
+
+    pub fn countdown(self) -> i32 {
+        self.countdown
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn from_raw_for_test(active: bool, countdown: i32) -> Self {
+        Self { active, countdown }
+    }
+}
+
+impl Simulation {
+
+    pub(super) fn tick_move_sound_after_process(
+        interner: &StringInterner,
+        session: &ScenarioSession,
+        main_rng: &mut SimRng,
+        substrate: &mut ObjectSubstrate,
+        sound_events: &mut FrameChannel<SimSoundEvent>,
+        houses: &Houses,
+        stable_id: u64,
+        body_frame_before_process: u32,
+        rules: &RuleSet,
+    ) {
+        let Some(entity) = substrate.entities.get(stable_id) else {
+            return;
+        };
+        if entity.category() == EntityCategory::Structure || entity.locomotor.is_none() {
+            return;
+        }
+        let changed_or_moving = body_frame_before_process != entity.body_frame_counter.get()
+            || crate::sim::movement::motion_query::is_moving_now(
+                entity,
+                crate::sim::movement::SpeedRules::new(rules, interner, houses),
+                session.binary_frame(),
+            );
+
+        let falling_or_crashing = entity.is_falling_down() || entity.crash.is_crashing();
+        let state = entity.move_sound;
+
+        let magnetron_held = rules.npatch_fixes() && entity.lift.source().is_some();
+        if changed_or_moving && !falling_or_crashing && !magnetron_held {
+            let sounds = interner
+                .object_type(entity.type_ref(), rules)
+                .map_or(&[][..], |object| object.move_sound.as_slice());
+            let mut started = false;
+            if !state.active && !sounds.is_empty() {
+                let world = Self::movement_sound_world(entity);
+
+                sound_events.emit(SimSoundEvent::AnimationStopped {
+                    anim_id: stable_id,
+                    stop_sound_id: None,
+                    world,
+                });
+                let index = main_rng.next_u32() as usize % sounds.len();
+                sound_events.emit(SimSoundEvent::AnimationStarted {
+                    anim_id: stable_id,
+                    sound_id: rules.sound_name(&sounds[index]),
+                    world,
+                });
+
+                started = true;
+            }
+
+            if started || state.countdown != 3 {
+                let entity = substrate.entities.get_mut(stable_id).unwrap();
+                entity.move_sound.active = state.active || started;
+                entity.move_sound.countdown = 3;
+            }
+        } else if state.active {
+            let entity = substrate.entities.get_mut(stable_id).unwrap();
+            if state.countdown == 0 || falling_or_crashing {
+
+                sound_events.emit(SimSoundEvent::ObjectSoundReleased { owner: stable_id });
+                entity.move_sound = MoveSoundState::default();
+            } else {
+                entity.move_sound.countdown = state.countdown.wrapping_sub(1);
+            }
+        }
+    }
+}
+
+impl crate::sim::world::ObjectSubstrate {
+
+    pub(crate) fn restore_move_sound_state_after_load(&mut self, id: u64) {
+        if let Some(entity) = self.entities.get_mut(id)
+            && entity.category() != EntityCategory::Structure
+        {
+            entity.move_sound = MoveSoundState::default();
+        }
+    }
+}

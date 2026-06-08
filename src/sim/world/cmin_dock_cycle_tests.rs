@@ -1,0 +1,404 @@
+use super::cmin_dock_oracle_tests::cmin_rules;
+use super::refinery_dock_oracle_tests::{Scene, scene_with};
+use crate::rules::locomotor_type::LocomotorKind;
+use crate::sim::miner::{CargoBale, MinerState, ResourceType};
+use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::radio::{RadioMessage, RadioResponse, TransmitRecord};
+use crate::sim::world::SimSoundEvent;
+use crate::sim::world::sim_navigation_rebuild::path_grid_snapshot;
+
+const PAD: (u16, u16) = (9, 10);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Sample {
+    cell: (u16, u16),
+    mission: MissionId,
+    contact: Option<u64>,
+    tethered: bool,
+    unloading: bool,
+    facing: u16,
+    ore: usize,
+    active: LocomotorKind,
+
+    released: bool,
+
+    chrono_sounds: Vec<(u16, u16)>,
+}
+
+fn step(s: &mut Scene) -> Vec<TransmitRecord> {
+    crate::sim::radio::take_transmit_log();
+    let overlay = crate::sim::tiberium::test_support::overlay_registry();
+    let grid = path_grid_snapshot(&s.sim.path_grid);
+    s.sim
+        .advance_tick(&[], Some(&s.rules), grid.as_deref(), Some(overlay), 67);
+    crate::sim::radio::take_transmit_log()
+}
+
+fn frame(s: &mut Scene) -> Sample {
+    let sounds_before = s.sim.sound_events.len();
+    let transmits = step(s);
+    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
+    let state = miner.miner().unwrap();
+    Sample {
+        cell: (miner.position.rx(), miner.position.ry()),
+        mission: miner.mission.current(),
+        contact: miner.seldom.radio_contacts.slot(0),
+        tethered: miner.seldom.tether.partner().is_some(),
+        unloading: state.unload_active(),
+        facing: miner.body_facing_current(s.sim.session.binary_frame()),
+        ore: state
+            .cargo()
+            .iter()
+            .filter(|b| b.resource_type == ResourceType::Ore)
+            .count(),
+        active: miner.locomotor.as_ref().unwrap().active_kind(),
+        released: transmits.iter().any(|r| {
+            r.sender_sid == s.miner
+                && r.target_sid == s.refinery
+                && r.msg == RadioMessage::Break.code()
+        }),
+        chrono_sounds: s.sim.sound_events[sounds_before..]
+            .iter()
+            .filter_map(|event| match event {
+                SimSoundEvent::ChronoTeleport { world, .. } => {
+                    let (rx, ry, ..) = world.to_cell_sub_z();
+                    Some((rx, ry))
+                }
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+fn credits(s: &Scene) -> i32 {
+    let owner = s.sim.interner.get("Americans").unwrap();
+    s.sim.houses[&owner].economy().credits()
+}
+
+fn returning_input(cell: (u16, u16)) -> serde_json::Value {
+    serde_json::json!({
+        "name": "cmin cycle",
+        "miner_type": "CMIN",
+        "linked": false,
+        "mission": "harvest",
+        "status": 2,
+        "miner_cell": [cell.0, cell.1],
+        "unlimbo_at_cell": true,
+        "storage": [20.0, 0.0],
+    })
+}
+
+fn assert_whole_visit(s: &mut Scene, drives: bool) -> Vec<Sample> {
+    let start = {
+        let position = &s.sim.substrate.entities.get(s.miner).unwrap().position;
+        (position.rx(), position.ry())
+    };
+    let mut samples = Vec::new();
+    for _ in 0..1500 {
+        samples.push(frame(s));
+    }
+    let warp = samples
+        .iter()
+        .position(|x| x.cell == PAD)
+        .expect("the miner reaches the pad");
+    let before = if warp == 0 {
+        start
+    } else {
+        samples[warp - 1].cell
+    };
+    assert_ne!(before, PAD);
+    assert_eq!(
+        samples[warp].chrono_sounds,
+        vec![before, PAD],
+        "the pad is reached by a warp"
+    );
+    assert_eq!(samples[warp].active, LocomotorKind::Teleport);
+    assert_eq!(samples[warp].contact, Some(s.refinery));
+    let mut last = start;
+    for sample in &samples[..warp] {
+        assert!(sample.chrono_sounds.is_empty(), "one warp only");
+        if drives {
+            assert!(
+                sample.cell.0.abs_diff(last.0) <= 1 && sample.cell.1.abs_diff(last.1) <= 1,
+                "the approach drives ({last:?} -> {:?})",
+                sample.cell
+            );
+        } else {
+            assert_eq!(
+                sample.cell, last,
+                "a close return warps from where it stands"
+            );
+            assert!(!sample.released, "no track end drops the contact");
+        }
+        last = sample.cell;
+    }
+    let docked = samples
+        .iter()
+        .find(|x| x.tethered)
+        .expect("the miner tethers to the refinery");
+    assert_eq!(docked.cell, PAD, "tethered on the pad");
+    let first_pay = samples
+        .iter()
+        .position(|x| x.ore < 20)
+        .expect("the unload pays");
+    assert!(first_pay > warp);
+    assert_eq!(
+        samples[first_pay].mission,
+        MissionId::from_known(MissionType::Unload)
+    );
+    assert_eq!(
+        samples[first_pay - 1].facing,
+        0x4000,
+        "the hull faces east before the first dump"
+    );
+    let end = samples.last().unwrap();
+    assert_eq!(end.ore, 0);
+    assert!(!end.tethered);
+    assert_eq!(end.contact, None);
+    assert_ne!(end.mission, MissionId::from_known(MissionType::Unload));
+    let refinery = s.sim.substrate.entities.get(s.refinery).unwrap();
+    assert!(
+        refinery.seldom.radio_contacts.is_empty(),
+        "the slot is free again"
+    );
+    assert_eq!(refinery.seldom.tether.partner(), None);
+    samples
+}
+
+fn fixture_scene(cell: (u16, u16)) -> Scene {
+    let input = returning_input(cell);
+    let (rules, ini) = cmin_rules(&input);
+    scene_with(&input, rules, &ini)
+}
+
+fn one_dock(s: &mut Scene) {
+    s.sim
+        .substrate
+        .entities
+        .get_mut(s.other)
+        .unwrap()
+        .set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(
+            s.miner,
+        ));
+}
+
+fn spawn_returning_cmin(s: &mut Scene, cell: (u16, u16)) -> u64 {
+    let id = s
+        .sim
+        .spawn_object("CMIN", "Americans", cell.0, cell.1, 0, &s.rules)
+        .expect("second miner");
+    let now = s.sim.session.binary_frame();
+    s.sim
+        .substrate
+        .mission_assign_exact(id, MissionId::from_known(MissionType::Harvest), now)
+        .unwrap();
+    let entity = s.sim.substrate.entities.get_mut(id).unwrap();
+    entity
+        .mission
+        .set_handler_state(MinerState::ReturnToRefinery.cursor());
+    s.sim.substrate.update_miner(id, |record| {
+        record.set_cargo_for_test(vec![
+            CargoBale {
+                tiberium_type: crate::rules::tiberium_type::TiberiumTypeId(0),
+                resource_type: ResourceType::Ore,
+                value: 25,
+            };
+            20
+        ]);
+    });
+    id
+}
+
+fn tethered(s: &Scene, id: u64) -> bool {
+    s.sim
+        .substrate
+        .entities
+        .get(id)
+        .unwrap()
+        .seldom
+        .tether
+        .partner()
+        .is_some()
+}
+
+#[test]
+fn far_chrono_miner_drives_in_then_warps_onto_the_pad() {
+    let mut s = fixture_scene((28, 26));
+
+    one_dock(&mut s);
+    let paid_before = credits(&s);
+    let samples = assert_whole_visit(&mut s, true);
+    let warp = samples.iter().position(|x| x.cell == PAD).unwrap();
+    assert!(
+        samples[..warp]
+            .iter()
+            .any(|x| x.active == LocomotorKind::Drive),
+        "the far return drives"
+    );
+    assert!(
+        samples[..warp].iter().any(|x| x.released),
+        "a track end dropped the contact the moving miner's HELLO made"
+    );
+    assert_eq!(credits(&s) - paid_before, 500, "20 ore bales at 25");
+}
+
+#[test]
+#[ignore = "slow; CI runs it"]
+fn chrono_miner_visit_on_retail_rules() {
+    let Some(rules_ini) = crate::rules::retail_ini_fixture::retail_ini("rulesmd.ini") else {
+        return;
+    };
+    let Some(rules) = crate::rules::retail_ini_fixture::retail_unlayered_rules_with_art() else {
+        return;
+    };
+    let cmin = rules.object("CMIN").unwrap();
+    assert!(cmin.teleporter && cmin.harvester);
+    assert_eq!(cmin.locomotor, LocomotorKind::Teleport);
+    assert_eq!(cmin.storage, 20);
+    assert_eq!(cmin.chrono_in_sound.as_deref(), Some("ChronoMinerTeleport"));
+    assert_eq!(rules.general.chrono_harv_too_far_distance, 50);
+    let mut s = scene_with(&returning_input((14, 12)), rules, &rules_ini);
+    let paid_before = credits(&s);
+    assert_whole_visit(&mut s, false);
+    assert_eq!(credits(&s) - paid_before, 500, "20 ore bales at 25");
+}
+
+#[test]
+fn a_chrono_miner_ordered_to_a_busy_refinery_warps_in_after_it_frees() {
+    let mut s = fixture_scene((14, 12));
+    one_dock(&mut s);
+    for _ in 0..1500 {
+        frame(&mut s);
+        if tethered(&s, s.miner) {
+            break;
+        }
+    }
+    assert!(tethered(&s, s.miner), "the first miner docks");
+    let second = spawn_returning_cmin(&mut s, (15, 15));
+    assert!(s.sim.apply_command(
+        "Americans",
+        &crate::sim::command::Command::clicked_mission(
+            second,
+            MissionType::Enter,
+            crate::sim::combat::TargetKind::Entity(s.refinery)
+        ),
+        Some(&s.rules),
+    ));
+    let paid_before = credits(&s);
+    let mut second_docked = None;
+    let mut first_left = None;
+    for n in 0..3000 {
+        let transmits = step(&mut s);
+        assert!(
+            !transmits.iter().any(|r| r.sender_sid == second
+                && r.msg == RadioMessage::Hello.code()
+                && r.reply == Some(RadioResponse::Negatory.code())),
+            "frame {n}: the busy refinery refused a HELLO"
+        );
+        if first_left.is_none() && !tethered(&s, s.miner) {
+            first_left = Some(n);
+        }
+        if second_docked.is_none() && tethered(&s, second) {
+            second_docked = Some(n);
+        }
+        if credits(&s) - paid_before == 1000 && second_docked.is_some() && !tethered(&s, second) {
+            break;
+        }
+    }
+    let first_left = first_left.expect("the first miner leaves");
+    let second_docked = second_docked.expect("the ordered miner docks");
+    assert!(first_left <= second_docked);
+    assert_eq!(
+        credits(&s) - paid_before,
+        1000,
+        "the rest of the first load and the whole second load"
+    );
+}
+
+#[test]
+fn selling_the_refinery_mid_unload_hands_the_chrono_miner_to_harvest() {
+    let mut s = fixture_scene((14, 12));
+    let mut unloading = false;
+    for _ in 0..1500 {
+        unloading = frame(&mut s).unloading;
+        if unloading {
+            break;
+        }
+    }
+    assert!(unloading, "the miner starts unloading");
+    let before = s
+        .sim
+        .substrate
+        .entities
+        .get(s.miner)
+        .unwrap()
+        .miner()
+        .unwrap()
+        .cargo()
+        .len();
+    let refinery = s.refinery;
+    let type_id = s
+        .sim
+        .interner
+        .resolve(s.sim.substrate.entities.get(refinery).unwrap().type_ref())
+        .to_string();
+    s.rules.set_buildup_control_for_test(&type_id, [0, 25, 2]);
+    let sale_order = crate::sim::command::CommandEnvelope::new(
+        s.sim.substrate.entities.get(refinery).unwrap().owner(),
+        s.sim.session.tick() + 1,
+        crate::sim::command::Command::SellBuilding {
+            entity_id: refinery,
+        },
+    );
+
+    let overlay = crate::sim::tiberium::test_support::overlay_registry();
+    let grid = path_grid_snapshot(&s.sim.path_grid);
+    let tick = s.sim.advance_tick(
+        &[sale_order],
+        Some(&s.rules),
+        grid.as_deref(),
+        Some(overlay),
+        67,
+    );
+    assert_eq!(tick.executed_commands, 1);
+    assert!(
+        s.sim
+            .substrate
+            .entities
+            .get(s.miner)
+            .unwrap()
+            .miner()
+            .unwrap()
+            .unload_active(),
+        "the order's frame changes nothing"
+    );
+    step(&mut s);
+    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
+    let state = miner.miner().unwrap();
+    assert!(!state.unload_active(), "RUN_AWAY dropped the latch");
+    assert!(miner.seldom.tether.partner().is_some());
+    assert_eq!(
+        miner.seldom.radio_contacts.slot(0),
+        Some(refinery),
+        "RUN_AWAY keeps the contact"
+    );
+    assert_eq!(state.cargo().len(), before, "nothing more was dumped");
+    assert_eq!(
+        miner.mission.current(),
+        MissionId::from_known(MissionType::Harvest)
+    );
+    assert_eq!((miner.position.rx(), miner.position.ry()), PAD);
+    assert_eq!(
+        miner.locomotor.as_ref().unwrap().active_kind(),
+        LocomotorKind::Teleport
+    );
+    step(&mut s);
+    let miner = s.sim.substrate.entities.get(s.miner).unwrap();
+    assert_eq!(
+        miner.seldom.tether.partner(),
+        None,
+        "OVER_OUT released the miner"
+    );
+    assert_eq!(miner.seldom.radio_contacts.slot(0), None);
+    assert_eq!(miner.miner().unwrap().cargo().len(), before);
+}

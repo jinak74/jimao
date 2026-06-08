@@ -1,0 +1,73 @@
+use crate::map::preview::{PreviewSection, PreviewSourceBounds, PreviewStartPoint};
+use crate::map::waypoints::{Waypoint, read_multiplayer_start_waypoints, skirmish_player_capacity};
+use crate::rules::ini_parser::IniFile;
+
+#[derive(Debug, Clone)]
+pub struct MapMenuEntry {
+
+    pub file_name: String,
+
+    pub display_name: String,
+
+    pub author: Option<String>,
+
+    pub preview: PreviewSection,
+
+    pub multiplayer_start_waypoints: Vec<Waypoint>,
+
+    pub player_capacity: i32,
+
+    pub preview_source_bounds: Option<PreviewSourceBounds>,
+}
+pub(crate) fn read_map_menu_entry_from_ini(ini: &IniFile, file_name: &str) -> MapMenuEntry {
+    let basic = crate::map::basic::parse_basic_section(ini);
+    let display_name = basic
+        .name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| file_name.to_string());
+
+    let player_capacity = skirmish_player_capacity(ini);
+    MapMenuEntry {
+        file_name: file_name.to_string(),
+        display_name,
+        author: basic.author,
+        preview: crate::map::preview::parse_preview_section(ini),
+        multiplayer_start_waypoints: read_multiplayer_start_waypoints(ini, player_capacity),
+        player_capacity,
+        preview_source_bounds: preview_source_bounds_from_verified_source(ini),
+    }
+}
+pub fn preview_source_bounds_from_verified_source(ini: &IniFile) -> Option<PreviewSourceBounds> {
+    let header = ini.section("Header")?;
+
+    let field = |key: &str| header.is_present(key).then(|| header.read_int(key, 0));
+    let origin_x = field("StartX")?;
+    let origin_y = field("StartY")?;
+    let width = field("Width")?;
+    let height = field("Height")?;
+    let count = field("NumberStartingPoints")?;
+
+    if width <= 0
+        || height <= 0
+        || count <= 0
+        || count > crate::skirmish_launch::SKIRMISH_MAX_SLOT_COUNT as i32
+    {
+        return None;
+    }
+
+    let start_points = (1..=count)
+        .map(|idx| {
+            let [x, y] = header.read_minmax(&format!("Waypoint{idx}"), [0, 0]);
+            PreviewStartPoint { x, y }
+        })
+        .collect();
+
+    Some(PreviewSourceBounds {
+        origin_x,
+        origin_y,
+        width: width as u32,
+        height: height as u32,
+        start_points,
+    })
+}

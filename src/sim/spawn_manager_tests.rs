@@ -1,0 +1,2734 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use crate::map::resolved_terrain::ResolvedTerrainCell;
+use crate::rules::missile_spawn::MissileFamily;
+use crate::rules::ruleset::RuleSet;
+use crate::sim::combat::TargetKind;
+use crate::sim::spawn_manager::{SpawnManagerMode, SpawnSlotState, spawn_manager_ai};
+use crate::sim::timer::CdTimer;
+use crate::sim::world::Simulation;
+use crate::sim::world::map_cell_in_bounds;
+use crate::util::fixed_math::SimFixed;
+
+fn make_spawner_rules() -> RuleSet {
+    make_spawner_rules_with_hornet_strength(75)
+}
+
+fn make_spawner_rules_with_hornet_strength(strength: i32) -> RuleSet {
+    let text = spawner_rules_text().replace(
+        "[HORNET]\nName=Hornet\nStrength=75",
+        &format!("[HORNET]\nName=Hornet\nStrength={strength}"),
+    );
+    RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&text))
+        .expect("spawner rules should parse")
+}
+
+fn spawner_rules_text() -> &'static str {
+    "\
+[General]
+BuildSpeed=0.75
+MultipleFactory=0.7
+LowPowerPenaltyModifier=1.25
+MinLowPowerProductionSpeed=0.4
+MaxLowPowerProductionSpeed=0.85
+V3RocketPauseFrames=0
+V3RocketTiltFrames=60
+V3RocketPitchInitial=0.21
+V3RocketPitchFinal=0.5
+V3RocketTurnRate=0.05
+V3RocketRaiseRate=1
+V3RocketAcceleration=0.4
+V3RocketAltitude=768
+V3RocketDamage=200
+V3RocketEliteDamage=400
+V3RocketBodyLength=256
+V3RocketLazyCurve=yes
+V3RocketType=V3ROCKET
+DMislPauseFrames=20
+DMislTiltFrames=60
+DMislPitchInitial=0
+DMislPitchFinal=0.5
+DMislTurnRate=0.08
+DMislRaiseRate=1
+DMislAcceleration=0.8
+DMislAltitude=768
+DMislDamage=300
+DMislEliteDamage=600
+DMislBodyLength=128
+DMislLazyCurve=no
+DMislType=DMISL
+CMislType=CMISL
+
+[CombatDamage]
+V3Warhead=V3WH
+V3EliteWarhead=V3EWH
+DMislWarhead=DMISLWH
+DMislEliteWarhead=DMISLEWH
+CMislWarhead=CMISLWH
+CMislEliteWarhead=CMISLEWH
+
+[InfantryTypes]
+
+[VehicleTypes]
+0=V3
+1=DRED
+2=CARRIER
+3=MOBILE
+
+[AircraftTypes]
+0=V3ROCKET
+1=DMISL
+2=HORNET
+
+[BuildingTypes]
+0=TARGET
+1=FRAGILE
+
+[Warheads]
+0=Special
+1=V3WH
+2=V3EWH
+3=DMISLWH
+4=DMISLEWH
+5=CMISLWH
+6=CMISLEWH
+
+[V3]
+Name=V3 Launcher
+Cost=800
+Strength=150
+Armor=light
+Speed=4
+Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}
+Sight=20
+Primary=V3Launcher
+Spawns=V3ROCKET
+SpawnsNumber=1
+SpawnRegenRate=400
+SpawnReloadRate=0
+NoSpawnAlt=yes
+
+[DRED]
+Name=Dreadnought
+Cost=2000
+Strength=800
+Armor=heavy
+Speed=5
+Sight=20
+Primary=DredLauncher
+Spawns=DMISL
+SpawnsNumber=2
+SpawnRegenRate=80
+SpawnReloadRate=0
+
+[CARRIER]
+Name=Aircraft Carrier
+Cost=2000
+Strength=800
+Armor=heavy
+Speed=5
+Sight=20
+Primary=HornetLauncher
+Spawns=HORNET
+SpawnsNumber=3
+SpawnRegenRate=600
+SpawnReloadRate=150
+
+[MOBILE]
+Name=Mobile Target
+Strength=500
+Armor=heavy
+Speed=5
+
+[V3ROCKET]
+Name=V3 Rocket
+Strength=50
+Armor=special_2
+Speed=15
+Locomotor={B7B49766-E576-11d3-9BD9-00104B972FE8}
+MovementZone=Fly
+Spawned=yes
+MissileSpawn=yes
+Ammo=1
+
+[DMISL]
+Name=Dread Missile
+Strength=50
+Armor=special_2
+Speed=18
+Locomotor={B7B49766-E576-11d3-9BD9-00104B972FE8}
+MovementZone=Fly
+Spawned=yes
+MissileSpawn=yes
+Ammo=1
+
+[HORNET]
+Name=Hornet
+Strength=75
+Armor=light
+Speed=12
+Locomotor={4A582746-9839-11d1-B709-00A024DDAFD1}
+MovementZone=Fly
+Spawned=yes
+Primary=HornetBomb
+Ammo=1
+
+[TARGET]
+Name=Target
+Strength=1000
+Armor=heavy
+Foundation=1x1
+
+[FRAGILE]
+Name=Fragile Target
+Strength=50
+Armor=heavy
+Foundation=1x1
+
+[V3Launcher]
+Damage=1
+ROF=150
+Range=18
+MinimumRange=5
+Spawner=yes
+Projectile=InvisibleHigh
+Speed=10
+Warhead=Special
+
+[DredLauncher]
+Damage=50
+ROF=50
+Range=25
+Spawner=yes
+Projectile=InvisibleHigh
+Speed=15
+Warhead=Special
+
+[HornetLauncher]
+Damage=1
+ROF=150
+Range=25
+Spawner=yes
+Projectile=Invisible
+Speed=10
+Warhead=Special
+
+[HornetBomb]
+Damage=60
+ROF=50
+Range=4
+Projectile=Invisible
+Speed=20
+Warhead=Special
+
+[Special]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+
+[V3WH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+CellSpread=1.5
+
+[V3EWH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+CellSpread=1.5
+
+[DMISLWH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+CellSpread=1.5
+
+[DMISLEWH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+CellSpread=1.5
+
+[CMISLWH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+
+[CMISLEWH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+"
+}
+
+fn flat_terrain_cell(rx: u16, ry: u16) -> ResolvedTerrainCell {
+    ResolvedTerrainCell {
+        speed_costs: crate::map::resolved_terrain::TEST_OPEN_SPEED_COSTS,
+        base_speed_costs: crate::map::resolved_terrain::TEST_OPEN_SPEED_COSTS,
+        ..crate::map::resolved_terrain::test_tiberium_cell(rx, ry)
+    }
+}
+
+fn flat_sim() -> Simulation {
+    const WIDTH: u16 = 40;
+    const HEIGHT: u16 = 32;
+    let mut sim = Simulation::new();
+    sim.set_playfield_bounds_for_test(Some(crate::map::playfield::PlayfieldBounds {
+        base: 0,
+        off_fc: -40,
+        off_100: -1,
+        off_104: 80,
+        off_108: 41,
+    }));
+    *sim.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(
+        WIDTH,
+        HEIGHT,
+        flat_terrain_cell,
+    ));
+    sim.set_playfield_size_height_for_test(Some(HEIGHT.into()));
+    crate::sim::arena_fixture::supply_native_map(&mut sim);
+    sim
+}
+
+fn missile_sim() -> Simulation {
+    let mut sim = flat_sim();
+    sim.playfield_bounds_mut_for_test().as_mut().unwrap().base = 15;
+    sim.set_playfield_size_height_for_test(Some(15));
+    sim
+}
+
+fn move_target_to_x_distance(sim: &mut Simulation, target_id: u64, distance_leptons: i32) {
+    const OWNER_WORLD_X: i32 = 10 * 256 + 128;
+    let world_x = OWNER_WORLD_X + distance_leptons;
+    let target = sim
+        .substrate
+        .entities
+        .get_mut(target_id)
+        .expect("target remains live before manager update");
+    target
+        .position
+        .set_rx_for_test(world_x.div_euclid(256) as u16);
+    target.position.set_ry_for_test(10);
+    target
+        .position
+        .set_sub_x_for_test(SimFixed::from_num(world_x.rem_euclid(256)));
+    target.position.set_sub_y_for_test(SimFixed::from_num(128));
+}
+
+#[test]
+fn v3_launcher_gets_a_missile_pool_on_spawn() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .expect("V3 should carry a spawn manager");
+    assert_eq!(manager.slots.len(), 1, "SpawnsNumber=1");
+    assert_eq!(manager.regen_rate, 400);
+    assert_eq!(manager.missile_family, Some(MissileFamily::V3Rocket));
+
+    assert_eq!(manager.count_alive_spawns(), 1);
+    assert_eq!(manager.slots[0].state, SpawnSlotState::ReadyDocked);
+    assert!(manager.slots[0].is_missile_spawn);
+
+    let child_id = manager.slots[0].spawn.expect("child materialised");
+    let child = sim.substrate.entities.get(child_id).expect("child exists");
+    assert!(
+        child.lifecycle.in_limbo(),
+        "a docked spawn child sits in limbo until launch"
+    );
+    assert_eq!(
+        child.seldom.spawn_owner_id.owner(),
+        Some(v3),
+        "back-pointer to the parent"
+    );
+}
+
+#[test]
+fn gsi_05_08_idle_legality_uses_effective_3d_distance() {
+    const HORIZONTAL_LEPTONS: i32 = 6000;
+    const TARGET_Z_LEPTONS: i32 = 3000;
+    const MAX_RANGE_LEPTONS: i64 = 6400;
+
+    assert!(i64::from(HORIZONTAL_LEPTONS) < MAX_RANGE_LEPTONS);
+    assert!(
+        i64::from(HORIZONTAL_LEPTONS).pow(2) + i64::from(TARGET_Z_LEPTONS).pow(2)
+            > MAX_RANGE_LEPTONS.pow(2)
+    );
+
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn carrier");
+    let target = sim
+        .spawn_object("MOBILE", "Yuri", 20, 10, 0, &rules)
+        .expect("spawn initially legal mobile target");
+    sim.substrate
+        .update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        })
+        .expect("carrier manager");
+
+    move_target_to_x_distance(&mut sim, target, HORIZONTAL_LEPTONS);
+    sim.substrate
+        .entities
+        .get_mut(target)
+        .expect("target remains live")
+        .position
+        .set_exact_z_leptons_for_test(Some(TARGET_Z_LEPTONS));
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        carrier,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|entity| entity.spawn_manager())
+        .expect("carrier manager after update");
+    assert_eq!(manager.mode, SpawnManagerMode::Idle);
+    assert_eq!(manager.current_target, None);
+    assert_eq!(manager.queued_target, None);
+}
+
+#[test]
+fn gsi_05_08_v3_minimum_accepts_1280_and_clears_1279() {
+    let rules = make_spawner_rules();
+
+    for (distance, expected_mode) in [
+        (1280, SpawnManagerMode::Launching),
+        (1279, SpawnManagerMode::Idle),
+    ] {
+        let mut sim = flat_sim();
+        let v3 = sim
+            .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+            .expect("spawn V3");
+        let target = sim
+            .spawn_object("MOBILE", "Yuri", 16, 10, 0, &rules)
+            .expect("spawn initially legal mobile target");
+        sim.substrate
+            .update_spawn_manager(v3, |manager| {
+                manager.set_target(Some(TargetKind::Entity(target)));
+                manager.update_timer = CdTimer::default();
+            })
+            .expect("V3 manager");
+
+        move_target_to_x_distance(&mut sim, target, distance);
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+
+        let manager = sim
+            .substrate
+            .entities
+            .get(v3)
+            .and_then(|entity| entity.spawn_manager())
+            .expect("V3 manager after update");
+        assert_eq!(manager.mode, expected_mode, "distance {distance}");
+        let expected_target = (distance == 1280).then_some(TargetKind::Entity(target));
+        assert_eq!(
+            manager.current_target, expected_target,
+            "distance {distance}"
+        );
+        assert_eq!(manager.queued_target, None, "distance {distance}");
+    }
+}
+
+#[test]
+fn player_load_expires_manager_clocks_and_preserves_child_clocks() {
+    use crate::sim::slave_manager::SlaveNode;
+    use crate::sim::snapshot::GameSnapshot;
+    let Some(rules) = crate::rules::retail_ini_fixture::retail_unlayered_rules_with_art() else {
+        return;
+    };
+    let mut sim = Simulation::new();
+    let owner = sim.interner.intern("Russians");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            owner, 1, None, true, 0, 10,
+        ));
+    sim.session.set_binary_frame_for_test(100);
+    let dread = sim
+        .spawn_object("DRED", "Russians", 10, 10, 0, &rules)
+        .unwrap();
+    let miner = sim
+        .spawn_object("SMIN", "Russians", 16, 16, 0, &rules)
+        .unwrap();
+    let gate = CdTimer::started(98, 10);
+    let child = CdTimer::started(75, 500);
+    sim.substrate
+        .update_spawn_manager(dread, |spawns| {
+            spawns.update_timer = gate;
+            spawns.spawn_timer = gate;
+            spawns.slots[0].timer = child;
+        })
+        .expect("dread spawn manager");
+    sim.substrate
+        .update_slave_manager(miner, |slaves| {
+            let mut nodes = slaves.nodes().to_vec();
+            nodes[0] = SlaveNode::for_test(nodes[0].slave(), nodes[0].state(), child);
+            slaves.set_for_test(slaves.state(), slaves.frame(), nodes, gate);
+        })
+        .expect("miner slave manager");
+
+    let clocks = |sim: &Simulation| {
+        let spawns = sim.entities().get(dread).unwrap().spawn_manager().unwrap();
+        let slaves = sim.entities().get(miner).unwrap().slave_manager().unwrap();
+        (
+            [
+                spawns.update_timer(),
+                spawns.spawn_timer(),
+                slaves.ai_timer(),
+            ],
+            [spawns.slots()[0].timer(), *slaves.nodes()[0].timer()],
+        )
+    };
+    let terrain = crate::map::resolved_terrain::test_grid(
+        32,
+        32,
+        crate::map::resolved_terrain::test_clear_cell,
+    );
+    *sim.overlay_grid = Some(crate::sim::overlay_grid::OverlayGrid::new(32, 32));
+    sim.install_resolved_terrain_for_new_map(terrain.clone());
+    let bytes = GameSnapshot::save(&sim, 0, 0, "special unit clocks", 0);
+    let snapshot = GameSnapshot::load(&bytes).unwrap();
+    assert_eq!(clocks(&snapshot.sim), ([gate; 3], [child; 2]));
+    let (restored, _) = snapshot
+        .restore_player_world(
+            crate::sim::world::SnapshotProcessState::Live(&sim),
+            &rules,
+            terrain,
+            Default::default(),
+            crate::sim::snapshot::PlayerSaveCells::FixtureBaseline,
+        )
+        .unwrap();
+    assert_eq!(
+        clocks(&restored),
+        ([CdTimer::started(100, 0); 3], [child; 2])
+    );
+}
+
+#[test]
+fn update_timer_gates_the_whole_ai_pass() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    sim.substrate.update_spawn_manager(v3, |manager| {
+        manager.set_target(Some(TargetKind::Entity(target)));
+    });
+
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    let manager = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .expect("manager");
+    assert_eq!(
+        manager.current_target, None,
+        "the first AI pass is 20 frames out"
+    );
+    assert_eq!(manager.mode, SpawnManagerMode::Idle);
+}
+
+#[test]
+fn v3_launches_its_rocket_into_the_kamikaze_window() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let child_id = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+
+    sim.substrate.update_spawn_manager(v3, |manager| {
+        manager.set_target(Some(TargetKind::Entity(target)));
+        manager.update_timer = CdTimer::default();
+    });
+
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager())
+            .map(|m| m.mode),
+        Some(SpawnManagerMode::Launching)
+    );
+
+    sim.substrate
+        .update_spawn_manager(v3, |manager| manager.update_timer = CdTimer::default());
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    let child = sim.substrate.entities.get(child_id).expect("child alive");
+    assert!(!child.lifecycle.in_limbo(), "rocket is out in the world");
+    let rocket = child
+        .locomotor
+        .as_ref()
+        .and_then(|locomotor| locomotor.rocket_runtime())
+        .expect("the missile flies on its Rocket locomotor");
+
+    assert!(rocket.is_moving());
+    assert_eq!(
+        rocket.destination(),
+        crate::sim::components::DriveCoord {
+            x: 20 * 256 + 128,
+            y: 20 * 256 + 128,
+            z: 0
+        }
+    );
+    assert_eq!(rocket.mission_state_for_test(), 2);
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .expect("manager");
+    assert_eq!(manager.slots[0].state, SpawnSlotState::KamikazeWait);
+    assert_eq!(
+        manager.slots[0].timer.duration(),
+        60,
+        "V3RocketPauseFrames + V3RocketTiltFrames"
+    );
+    assert_eq!(
+        manager.count_alive_spawns(),
+        1,
+        "the slot is still occupied while the missile flies"
+    );
+}
+
+#[test]
+fn a_launch_asks_the_missiles_aircraft_entry_query() {
+    use crate::sim::movement::ground_pose::position_world_coord;
+    let rules = make_spawner_rules();
+
+    let launch = |mapped: &dyn Fn((u16, u16)) -> bool| {
+        let mut sim = flat_sim();
+        sim.session.set_game_mode(
+            crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(false),
+        );
+        let v3 = sim
+            .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+            .expect("spawn V3");
+        let target = sim
+            .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+            .expect("spawn TARGET");
+        let child_id = sim
+            .substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager())
+            .and_then(|m| m.slots[0].spawn)
+            .expect("child");
+
+        sim.fog.set_width_for_test(40);
+        sim.fog.set_height_for_test(32);
+        let owner = sim.interner.get("Russians").unwrap();
+        let mut view = crate::sim::vision::OwnerVisibility::new(40, 32);
+        for (x, y) in (0..32u16).flat_map(|y| (0..40u16).map(move |x| (x, y))) {
+            if mapped((x, y)) {
+                view.mark_visible(x, y);
+            }
+        }
+        sim.fog.by_owner_mut_for_test().insert(owner, view);
+        let child = sim.substrate.entities.get_mut(child_id).unwrap();
+        child
+            .seldom
+            .discovery
+            .set_owned_by_current_house_for_test(true);
+        assert!(!child.is_mission_only());
+        let before = position_world_coord(&child.position);
+        sim.substrate.update_spawn_manager(v3, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+        });
+
+        for _ in 0..4 {
+            sim.substrate.update_spawn_manager(v3, |manager| {
+                manager.update_timer = CdTimer::default();
+            });
+            spawn_manager_ai(
+                &mut sim,
+                &rules,
+                v3,
+                &mut crate::sim::world::FrameEffects::default(),
+            );
+        }
+        let child = sim.substrate.entities.get(child_id).expect("child alive");
+        (
+            child.lifecycle.in_limbo(),
+            position_world_coord(&child.position) == before,
+            (child.position.rx(), child.position.ry()),
+        )
+    };
+
+    let (in_limbo, kept, launch_cell) = launch(&|_| true);
+    assert_eq!(
+        (in_limbo, kept),
+        (false, false),
+        "admitted: out at its launch point"
+    );
+
+    assert_eq!(
+        launch(&|cell| cell == launch_cell),
+        (false, false, launch_cell)
+    );
+
+    let (in_limbo, kept, _) = launch(&|cell| cell != launch_cell);
+    assert_eq!(
+        (in_limbo, kept),
+        (true, true),
+        "refused: in limbo where it was"
+    );
+}
+
+#[test]
+fn a_missile_that_lost_its_target_retreats_for_good() {
+    use crate::sim::components::NavTargetRef;
+    use crate::sim::mission::state::MissionTestFixture;
+    use crate::sim::mission::{MissionDispatchTimer, MissionId, MissionType};
+    use crate::sim::world::edge_cell::{Edge, find_paradrop_edge_cell};
+    let text = spawner_rules_text().replace("[V3ROCKET]\n", "[V3ROCKET]\nSelectable=no\n");
+    let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&text)).unwrap();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let missile = sim
+        .substrate
+        .entities
+        .get(v3)
+        .unwrap()
+        .spawn_manager()
+        .unwrap()
+        .slots[0]
+        .spawn
+        .expect("child");
+    for pass in 0..2 {
+        sim.substrate.update_spawn_manager(v3, |manager| {
+            if pass == 0 {
+                manager.set_target(Some(TargetKind::Entity(target)));
+            }
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+    let entity = sim.substrate.entities.get_mut(missile).unwrap();
+    assert!(!entity.lifecycle.in_limbo(), "the missile is launched");
+    assert!(entity.is_mission_only());
+    entity.mission.apply_test_fixture(MissionTestFixture {
+        current: MissionId::from_known(MissionType::Attack),
+        suspended: MissionId::NONE,
+        queued: MissionId::NONE,
+        movement_bypass_latch: 0,
+        handler_state: 10,
+        mission_start_frame: 0,
+        ai_counter: 0,
+        dispatch_timer: MissionDispatchTimer::at_frame(0),
+    });
+    entity.attack_target.set_for_test(None);
+
+    let mut rng = sim.scenario_rng.clone();
+    let mut pick = || {
+        find_paradrop_edge_cell(
+            sim.playfield_bounds(),
+            sim.resolved_terrain.as_ref(),
+            Edge::North,
+            &mut rng,
+        )
+    };
+    let _state10 = pick();
+    let (rx, ry) = pick().expect("the playfield has an edge");
+
+    let strike =
+        crate::sim::aircraft::dispatch_mission(&mut sim, missile, &rules, &mut Default::default());
+    assert!(strike.is_none());
+    let entity = sim.substrate.entities.get(missile).unwrap();
+    assert_eq!(
+        entity.mission.current(),
+        MissionId::from_known(MissionType::Retreat)
+    );
+    assert_eq!(entity.mission.queued(), MissionId::NONE);
+    assert_eq!(entity.mission.handler_state(), 0, "the Commence zeroes it");
+    assert_eq!(
+        entity.navigation.nav_com(),
+        None,
+        "idle mode drops the edge cell"
+    );
+    assert_eq!(entity.mission.dispatch_timer().delay(), 1);
+
+    let session = &mut *sim.session;
+    session.set_binary_frame_for_test(session.binary_frame() + 1);
+    crate::sim::aircraft::dispatch_mission(&mut sim, missile, &rules, &mut Default::default());
+    let entity = sim.substrate.entities.get(missile).unwrap();
+    assert_eq!(
+        entity.navigation.nav_com(),
+        Some(NavTargetRef::cell(rx, ry))
+    );
+    assert_eq!(entity.mission.dispatch_timer().delay(), 3);
+    assert_eq!(
+        sim.scenario_rng.logical_state(),
+        rng.logical_state(),
+        "two edge picks, nothing else"
+    );
+
+    let entity = sim.substrate.entities.get_mut(missile).unwrap();
+    assert!(
+        !crate::sim::mission::authority::queue_entity_mission_deferred(
+            entity,
+            MissionId::from_known(MissionType::Attack),
+        )
+    );
+    assert_eq!(
+        entity.mission.current(),
+        MissionId::from_known(MissionType::Retreat)
+    );
+}
+
+fn missile_held_after(setup: impl FnOnce(&mut crate::sim::game_entity::GameEntity, u32)) -> bool {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let child_id = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+    sim.substrate.update_spawn_manager(v3, |manager| {
+        manager.set_target(Some(TargetKind::Entity(target)));
+        manager.update_timer = CdTimer::default();
+    });
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    let frame = sim.session.binary_frame();
+    {
+        let entity = sim.substrate.entities.get_mut(v3).expect("V3");
+        setup(entity, frame);
+    }
+    sim.substrate
+        .update_spawn_manager(v3, |manager| {
+            assert_eq!(manager.mode, SpawnManagerMode::Launching);
+            assert!(
+                manager.current_target.is_some(),
+                "the first pass promoted the target"
+            );
+            manager.update_timer = CdTimer::default();
+        })
+        .expect("manager");
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    sim.substrate
+        .entities
+        .get(child_id)
+        .expect("child")
+        .lifecycle
+        .in_limbo()
+}
+
+#[test]
+fn a_moving_launcher_holds_its_missile() {
+    assert!(
+        !missile_held_after(|_, _| {}),
+        "a still V3 launches on the second pass"
+    );
+
+    assert!(
+        missile_held_after(|entity, frame| {
+            entity.body_facing.set_rot(5);
+            entity.body_facing.set(0x4000, frame);
+        }),
+        "a V3 that is still turning may not launch"
+    );
+}
+
+#[test]
+fn a_launcher_asks_its_locomotor_whether_it_is_moving() {
+    assert!(
+        missile_held_after(|entity, _| {
+            {
+                let loco = entity.locomotor.as_mut().unwrap();
+                assert!(loco.ensure_installed_track_state());
+                assert!(loco.store_track_destination(
+                    crate::sim::movement::track_process::TrackFamily::Drive,
+                    Some(crate::sim::components::DriveCoord::cell(14, 10, 0))
+                ));
+            };
+        }),
+        "a Drive with a destination holds the missile"
+    );
+}
+
+#[test]
+fn missile_impact_kills_through_the_shared_death_pipeline() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let v3 = sim
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+
+    let target = sim
+        .spawn_object("FRAGILE", "Americans", 20, 20, 0, &rules)
+        .expect("spawn FRAGILE");
+    let child_id = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+
+    let _ = sim.try_reveal_entity(
+        child_id,
+        crate::sim::world::RevealRequest {
+            position: crate::sim::world::RevealPosition::new(
+                20,
+                20,
+                0,
+                Some(0),
+                SimFixed::from_num(128),
+                SimFixed::from_num(128),
+            ),
+            placement: crate::sim::world::PlacementEvidence::MarkSucceeded,
+            logic_eligible: true,
+        },
+    );
+    Simulation::rocket_move_to(
+        &sim.interner,
+        &sim.session,
+        &mut sim.substrate,
+        child_id,
+        crate::sim::components::DriveCoord::cell(20, 20, 0),
+        &rules,
+    );
+    sim.substrate
+        .entities
+        .get_mut(child_id)
+        .and_then(|e| e.locomotor.as_mut())
+        .and_then(|locomotor| locomotor.rocket_runtime_mut())
+        .expect("rocket")
+        .set_mission_state_for_test(4);
+    assert!(
+        sim.substrate
+            .entities
+            .get(target)
+            .is_some_and(|t| t.lifecycle.object_alive() && t.health.current() == 50),
+        "fixture guard: the target is alive before the impact"
+    );
+
+    sim.process_rocket(
+        child_id,
+        &rules,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    assert!(
+        sim.substrate
+            .entities
+            .get(child_id)
+            .is_none_or(|c| !c.lifecycle.object_alive()),
+        "the missile leaves the world at the detonation"
+    );
+    assert!(
+        sim.substrate
+            .entities
+            .get(target)
+            .is_none_or(|t| t.death.is_dying() || !t.lifecycle.object_alive()),
+        "a target the missile takes to zero must actually die, not stand at 0 HP"
+    );
+}
+
+#[test]
+fn a_v3s_fire_reaches_its_manager_at_the_next_pass() {
+    let rules = make_spawner_rules();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("FRAGILE", "Yuri", 16, 10, 0, &rules)
+        .expect("spawn FRAGILE");
+    sim.substrate
+        .entities
+        .get_mut(v3)
+        .unwrap()
+        .attack_target
+        .set_for_test(Some(crate::sim::combat::TargetKind::Entity(target)));
+
+    let tick = |sim: &mut Simulation| {
+        sim.substrate
+            .update_spawn_manager(v3, |manager| manager.update_timer = CdTimer::default())
+            .unwrap();
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager().cloned())
+            .unwrap()
+    };
+
+    let fired = (0..300)
+        .map(|_| tick(&mut sim))
+        .find(|manager| manager.queued_target.is_some() || manager.current_target.is_some())
+        .expect("the V3 fires");
+    assert_eq!(fired.update_timer.duration(), 10, "the frame's pass ran");
+    assert_eq!(fired.queued_target, Some(TargetKind::Entity(target)));
+    assert_eq!(fired.current_target, None, "the pass ran before the fire");
+    assert_eq!(fired.mode, SpawnManagerMode::Idle);
+
+    let next = tick(&mut sim);
+    assert_eq!(next.current_target, Some(TargetKind::Entity(target)));
+    assert_eq!(next.mode, SpawnManagerMode::Launching);
+}
+
+#[test]
+fn a_live_spawners_own_expiry_rebuilds_its_docked_missile() {
+    let rules = make_spawner_rules();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let manager = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager().cloned())
+            .unwrap()
+    };
+    let docked = manager(&sim).slots[0].spawn.expect("a docked missile");
+
+    sim.detach_all_pointer_expired(v3, &rules, &mut crate::sim::world::FrameEffects::default());
+    assert!(
+        sim.substrate
+            .entities
+            .get(docked)
+            .is_none_or(|c| c.death.is_dying() || !c.lifecycle.object_alive()),
+        "the docked missile UnInits"
+    );
+    let frame = sim.session.binary_frame() as i32;
+    let slot = manager(&sim).slots[0].clone();
+    assert_eq!(slot.spawn, None);
+    assert_eq!(slot.state, SpawnSlotState::Regenerating);
+    assert_eq!(
+        slot.timer,
+        CdTimer::started(frame, 0),
+        "a live owner waits no SpawnRegenRate"
+    );
+
+    sim.substrate
+        .update_spawn_manager(v3, |manager| manager.update_timer = CdTimer::default())
+        .unwrap();
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    let rebuilt = manager(&sim).slots[0].spawn.expect("the slot is rebuilt");
+    assert_ne!(rebuilt, docked);
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(rebuilt)
+            .unwrap()
+            .seldom
+            .spawn_owner_id
+            .owner(),
+        Some(v3)
+    );
+}
+
+#[test]
+fn a_killing_hit_destroys_docked_children_at_the_destroy() {
+    use crate::sim::world::LifecycleTestEvent;
+
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let dred = sim
+        .spawn_object("DRED", "Russians", 10, 10, 0, &rules)
+        .expect("spawn DRED");
+    let children: Vec<u64> = sim
+        .substrate
+        .entities
+        .get(dred)
+        .and_then(|e| e.spawn_manager())
+        .map(|m| m.slots.iter().filter_map(|s| s.spawn).collect())
+        .expect("children");
+    assert_eq!(children.len(), 2, "SpawnsNumber=2");
+    sim.clear_lifecycle_test_events_for_test();
+
+    let warhead = sim.interner.intern("Special");
+    let hit = crate::sim::combat::EntityDamageEvent::direct_receiver(
+        dred,
+        10_000,
+        0,
+        crate::sim::combat::RAD_NO_ATTACKER,
+        None,
+        warhead,
+        crate::sim::combat::ReceiverCallFlags {
+            ignore_defenses: true,
+            arg6: false,
+        },
+    );
+    sim.commit_noncombat_aoe_hits(
+        &rules,
+        None,
+        &[hit],
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    let events = sim.lifecycle_test_events_for_test();
+    let uninit_of = |id: u64| {
+        events.iter().position(|event| {
+            matches!(
+                event,
+                LifecycleTestEvent::UninitRemovalNotifyBoundary { stable_id, .. } if *stable_id == id
+            )
+        })
+    };
+    let owner_destroy = events
+        .iter()
+        .position(|event| *event == LifecycleTestEvent::DestroyNotifyBoundary { stable_id: dred })
+        .expect("the killing hit runs the Destroy");
+    let owner_uninit = uninit_of(dred).expect("the dead Unit is UnInit'd in the receiver");
+    for child in children {
+        let child_uninit = uninit_of(child).expect("Kill_All_Spawns UnInits the docked child");
+        assert!(
+            owner_destroy < child_uninit && child_uninit < owner_uninit,
+            "the owner arm runs in the Destroy's broadcast, before the owner's UnInit"
+        );
+    }
+}
+
+#[test]
+fn spawn_manager_table_owns_writes_and_rebuilds_the_entity_cache() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let v3 = sim
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+
+    sim.substrate.update_spawn_manager(v3, |manager| {
+        manager.regen_rate = 123;
+    });
+    let cached = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|entity| entity.spawn_manager())
+        .expect("the derived cache remains installed");
+    assert_eq!(cached.regen_rate, 123);
+    assert_eq!(sim.substrate.spawn_manager(v3), Some(cached));
+
+    sim.substrate.spawn_managers.records.clear();
+    sim.substrate.rebuild_spawn_managers();
+    assert_eq!(
+        sim.substrate
+            .spawn_manager(v3)
+            .map(|manager| manager.regen_rate),
+        Some(123),
+        "a load rebuilds the authoritative table from the saved entity cache"
+    );
+
+    sim.substrate.remove_spawn_manager(v3);
+    assert!(sim.substrate.spawn_manager(v3).is_none());
+    assert!(
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|entity| entity.spawn_manager())
+            .is_none()
+    );
+}
+
+#[test]
+fn an_ai_pass_copies_into_the_cached_slot_buffer() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let v3 = sim
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    sim.substrate
+        .update_spawn_manager(v3, |manager| manager.update_timer = CdTimer::default());
+    let cached_slots = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|entity| entity.spawn_manager())
+            .expect("the derived cache remains installed")
+            .slots
+            .as_ptr()
+    };
+    let before = cached_slots(&sim);
+
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        v3,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+
+    let manager = sim.substrate.spawn_manager(v3).expect("manager");
+    assert_ne!(manager.update_timer, CdTimer::default(), "the pass ran");
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|entity| entity.spawn_manager()),
+        Some(manager)
+    );
+    assert_eq!(
+        cached_slots(&sim),
+        before,
+        "the copy reuses the slot buffer"
+    );
+}
+
+#[test]
+fn spawn_manager_state_contributes_to_the_state_hash() {
+
+    let rules = make_spawner_rules();
+
+    let mut a = Simulation::new();
+    let v3_a = a
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let mut b = Simulation::new();
+    let v3_b = b
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    assert_eq!(
+        a.state_hash(),
+        b.state_hash(),
+        "identical worlds must hash identically"
+    );
+
+    b.substrate.update_spawn_manager(v3_b, |manager| {
+        manager.slots[0].state = SpawnSlotState::InFlight;
+    });
+    assert_ne!(
+        a.state_hash(),
+        b.state_hash(),
+        "a slot-state divergence must show up in the state hash"
+    );
+
+    a.substrate.remove_spawn_manager(v3_a);
+    b.substrate.remove_spawn_manager(v3_b);
+    assert_eq!(
+        a.state_hash(),
+        b.state_hash(),
+        "removing the pool from both sides converges again"
+    );
+}
+
+#[test]
+fn launcher_death_destroys_a_missile_already_in_flight() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let child_id = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(v3, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager())
+            .map(|m| m.slots[0].state),
+        Some(SpawnSlotState::KamikazeWait),
+        "the missile is out and the slot is in its post-launch window"
+    );
+    assert!(
+        !sim.substrate
+            .entities
+            .get(child_id)
+            .expect("missile")
+            .lifecycle
+            .in_limbo()
+    );
+
+    sim.uninit(v3);
+    sim.flush_pending_delete();
+
+    assert!(
+        sim.substrate
+            .entities
+            .get(child_id)
+            .is_none_or(|c| c.death.is_dying() || !c.lifecycle.object_alive()),
+        "an in-flight missile dies with its launcher (Kill_All_Spawns state-1 arm)"
+    );
+}
+
+#[test]
+fn a_missile_shot_down_in_flight_explodes_where_it_is() {
+    let rules = make_spawner_rules();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let bystander = sim
+        .spawn_object("TARGET", "Yuri", 11, 10, 0, &rules)
+        .expect("spawn a bystander beside the launcher");
+    let missile = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(v3, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+
+    let grid = crate::sim::pathfinding::PathGrid::test_all_passable(40, 32);
+    let climbing = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(missile)
+            .and_then(|m| m.locomotor.as_ref())
+            .and_then(|locomotor| locomotor.rocket_runtime())
+            .is_some_and(|rocket| rocket.is_moving_now())
+    };
+    for _ in 0..120 {
+        if climbing(&sim) {
+            break;
+        }
+        sim.advance_tick(&[], Some(&rules), Some(&grid), None, 67);
+    }
+    assert!(climbing(&sim), "the tilt ends and the missile climbs");
+    let entity = sim.substrate.entities.get_mut(missile).expect("missile");
+    assert!(!entity.lifecycle.in_limbo());
+    entity.health.set_for_test(0);
+    entity.crash.set_crashing_for_test(true);
+    let target_health = sim.substrate.entities.get(target).unwrap().health.current();
+
+    sim.advance_tick(&[], Some(&rules), Some(&grid), None, 67);
+
+    assert!(
+        sim.substrate
+            .entities
+            .get(missile)
+            .is_none_or(|m| !m.lifecycle.object_alive()),
+        "the missile explodes and is UnInit"
+    );
+    assert_eq!(
+        sim.substrate.entities.get(target).unwrap().health.current(),
+        target_health,
+        "its payload never reaches the target"
+    );
+    assert!(
+        sim.substrate
+            .entities
+            .get(bystander)
+            .unwrap()
+            .health
+            .current()
+            < 1000,
+        "the burst lands beside the launcher"
+    );
+}
+
+#[test]
+fn ownership_change_clears_the_pool_and_rearms_without_a_regen_wait() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let dred = sim
+        .spawn_object("DRED", "Russians", 10, 10, 0, &rules)
+        .expect("spawn DRED");
+    let children: Vec<u64> = sim
+        .substrate
+        .entities
+        .get(dred)
+        .and_then(|e| e.spawn_manager())
+        .map(|m| m.slots.iter().filter_map(|s| s.spawn).collect())
+        .expect("children");
+    assert_eq!(children.len(), 2);
+
+    let yuri = sim.interner.intern("YuriCountry");
+    sim.change_owner(dred, yuri);
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(dred)
+        .and_then(|e| e.spawn_manager())
+        .expect("manager survives the owner change");
+    assert!(
+        manager
+            .slots
+            .iter()
+            .all(|s| s.state == SpawnSlotState::Regenerating && s.spawn.is_none()),
+        "the old owner's pool is gone"
+    );
+    assert!(
+        manager.slots.iter().all(|s| s.timer.duration() == 0),
+        "an alive owner rebuilds immediately; SpawnRegenRate applies only on death: {:?}",
+        manager.slots
+    );
+    for child in children {
+        assert!(
+            sim.substrate
+                .entities
+                .get(child)
+                .is_none_or(|c| c.death.is_dying() || !c.lifecycle.object_alive()),
+            "docked children of the previous owner are destroyed"
+        );
+    }
+}
+
+#[test]
+fn missile_flight_speed_uses_the_ra2_conversion() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 20, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let child_id = sim
+        .substrate
+        .entities
+        .get(v3)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| m.slots[0].spawn)
+        .expect("child");
+
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(v3, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+
+    let speed = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(child_id)
+            .and_then(|c| c.locomotor.as_ref())
+            .and_then(|locomotor| locomotor.rocket_runtime())
+            .map(|rocket| rocket.current_speed_for_test())
+            .expect("rocket")
+    };
+    let mut fastest: f64 = 0.0;
+    for _ in 0..240 {
+        let session = &mut *sim.session;
+        session.set_binary_frame_for_test(session.binary_frame() + 1);
+        sim.process_rocket(
+            child_id,
+            &rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        fastest = fastest.max(speed(&sim));
+    }
+    assert_eq!(
+        fastest,
+        f64::from(crate::util::fixed_math::ra2_speed_to_leptons_per_frame(15))
+    );
+    assert_eq!(fastest, 38.0);
+}
+
+#[test]
+fn gsi_13_07_count_docked_spawns_accepts_only_states_zero_and_six() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let v3 = sim
+        .spawn_object("V3", "Soviet", 10, 10, 0, &rules)
+        .expect("spawn V3");
+
+    sim.substrate
+        .update_spawn_manager(v3, |manager| {
+            for (state, expected) in [
+                (SpawnSlotState::ReadyDocked, 1),
+                (SpawnSlotState::KamikazeWait, 0),
+                (SpawnSlotState::InFlight, 0),
+                (SpawnSlotState::Attacking, 0),
+                (SpawnSlotState::ComingHome, 0),
+                (SpawnSlotState::Reloading, 1),
+                (SpawnSlotState::Regenerating, 0),
+            ] {
+                manager.slots[0].state = state;
+                assert_eq!(manager.count_docked_spawns(), expected, "state {state:?}");
+            }
+        })
+        .expect("V3 spawn manager");
+}
+
+#[test]
+fn reload_due_restores_actual_and_estimated_health_from_child_type() {
+    for strength in [75, 100_000, -7, 0, i32::MAX, i32::MIN] {
+        let rules = make_spawner_rules_with_hornet_strength(strength);
+        let mut sim = flat_sim();
+        let carrier = sim
+            .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+            .expect("spawn carrier and docked wing");
+        let child = sim
+            .substrate
+            .update_spawn_manager(carrier, |manager| {
+                let child = manager.slots[0].spawn.unwrap();
+                manager.slots[0].state = SpawnSlotState::Reloading;
+                manager.slots[0].timer = CdTimer::default();
+                manager.update_timer = CdTimer::default();
+                child
+            })
+            .unwrap();
+        let aircraft = sim.substrate.entities.get_mut(child).unwrap();
+        aircraft.health.set_for_test(1);
+        aircraft.estimated_health = crate::sim::estimated_health::EstimatedHealth::from_raw(-123);
+        let strength = rules.object("HORNET").unwrap().strength;
+
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+
+        let aircraft = sim.substrate.entities.get(child).unwrap();
+        assert_eq!(aircraft.health.current(), strength);
+        assert_eq!(aircraft.estimated_health.get(), strength);
+        let manager = sim
+            .substrate
+            .entities
+            .get(carrier)
+            .unwrap()
+            .spawn_manager()
+            .unwrap();
+        assert_eq!(manager.slots[0].state, SpawnSlotState::ReadyDocked);
+    }
+}
+
+#[test]
+fn hornets_hold_over_the_carrier_until_the_whole_wing_is_up() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+
+    let launched: Vec<u64> = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .map(|m| {
+            m.slots
+                .iter()
+                .filter(|s| s.state == SpawnSlotState::InFlight)
+                .filter_map(|s| s.spawn)
+                .collect()
+        })
+        .expect("manager");
+    assert!(
+        !launched.is_empty(),
+        "at least one Hornet should be off the deck"
+    );
+    for child in &launched {
+        assert!(
+            sim.substrate
+                .entities
+                .get(*child)
+                .expect("hornet")
+                .attack_target
+                .target()
+                .is_none(),
+            "a Hornet holding formation carries no attack order yet"
+        );
+    }
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .map(|m| m.mode),
+        Some(SpawnManagerMode::Launching),
+        "the manager stays in Launching until every slot is committed"
+    );
+}
+
+#[test]
+fn a_dead_carriers_airborne_hornet_crashes() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+    let (slot, hornet) = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| {
+            m.slots
+                .iter()
+                .position(|s| s.state == SpawnSlotState::InFlight)
+                .map(|index| (index, m.slots[index].spawn.expect("launched child")))
+        })
+        .expect("a Hornet is off the deck");
+
+    let entity = sim.substrate.entities.get_mut(hornet).unwrap();
+    entity.position.set_exact_z_leptons_for_test(Some(600));
+
+    sim.uninit_with_rules(carrier, &rules);
+
+    let hornet = sim
+        .substrate
+        .entities
+        .get(hornet)
+        .expect("a crashing Hornet stays represented until its impact");
+    assert!(hornet.crash.is_crashing() && hornet.lifecycle.object_alive());
+    assert_eq!(hornet.health.current(), 0);
+    assert_eq!(hornet.seldom.spawn_owner_id.owner(), None);
+    assert!(
+        hornet
+            .rocking
+            .as_ref()
+            .is_some_and(|rocking| rocking.vel_sideways() != SimFixed::ZERO),
+        "Crash drew the spin"
+    );
+    let manager_slot = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .map(|m| (m.slots[slot].spawn, m.slots[slot].state));
+    assert!(
+        manager_slot
+            .is_none_or(|(spawn, state)| spawn.is_none() && state == SpawnSlotState::Regenerating)
+    );
+}
+
+#[test]
+fn a_dead_carriers_hornets_crash_from_the_last_slot() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+    let airborne = |sim: &Simulation| -> Vec<(usize, u64)> {
+        sim.substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .map(|m| {
+                m.slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.state == SpawnSlotState::InFlight)
+                    .filter_map(|(index, s)| Some((index, s.spawn?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for _ in 0..12 {
+        if airborne(&sim).len() >= 2 {
+            break;
+        }
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+            manager.update_timer = CdTimer::default();
+
+            manager.spawn_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+    let wing = airborne(&sim);
+    assert!(wing.len() >= 2, "two Hornets off the deck: {wing:?}");
+    for &(_, hornet) in &wing {
+        let entity = sim.substrate.entities.get_mut(hornet).unwrap();
+        entity.position.set_exact_z_leptons_for_test(Some(600));
+    }
+
+    let mut rng = sim.scenario_rng.clone();
+    let draws: Vec<(i32, i32)> = wing
+        .iter()
+        .map(|_| {
+            let sideways = rng.next_range_i32_inclusive(0, 0x7FFF_FFFE);
+            let sign = rng.next_range_i32_inclusive(0, 1);
+            let _forwards = rng.next_range_i32_inclusive(0, 0x7FFF_FFFE);
+            (sideways, sign)
+        })
+        .collect();
+
+    sim.uninit_with_rules(carrier, &rules);
+
+    let mut by_slot = wing.clone();
+    by_slot.sort_by_key(|&(index, _)| std::cmp::Reverse(index));
+    let rates: Vec<SimFixed> = by_slot
+        .iter()
+        .map(|&(_, hornet)| {
+            sim.substrate
+                .entities
+                .get(hornet)
+                .and_then(|e| e.rocking.as_ref())
+                .expect("a crashing Hornet spins")
+                .vel_sideways()
+        })
+        .collect();
+    for (rate, &(_, sign)) in rates.iter().zip(&draws) {
+        assert_eq!(*rate < SimFixed::ZERO, sign == 0, "{rates:?} {draws:?}");
+    }
+    for pair in 0..rates.len() - 1 {
+        assert_eq!(
+            rates[pair].abs() > rates[pair + 1].abs(),
+            draws[pair].0 > draws[pair + 1].0,
+            "{rates:?} {draws:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hornet_docks_by_its_z_above_the_carrier() {
+    for (above_owner, docks) in [(0x13, true), (0x14, false)] {
+        let rules = make_spawner_rules();
+        let mut sim = flat_sim();
+        let carrier = sim
+            .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+            .expect("spawn CARRIER");
+        let target = sim
+            .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+            .expect("spawn TARGET");
+        let tick = |sim: &mut Simulation| {
+            sim.substrate.update_spawn_manager(carrier, |manager| {
+                manager.update_timer = CdTimer::default();
+            });
+            spawn_manager_ai(
+                sim,
+                &rules,
+                carrier,
+                &mut crate::sim::world::FrameEffects::default(),
+            );
+        };
+        for _ in 0..2 {
+            sim.substrate.update_spawn_manager(carrier, |manager| {
+                manager.set_target(Some(TargetKind::Entity(target)));
+            });
+            tick(&mut sim);
+        }
+        let (slot, hornet) = sim
+            .substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .and_then(|m| {
+                m.slots
+                    .iter()
+                    .position(|s| s.state == SpawnSlotState::InFlight)
+                    .map(|index| (index, m.slots[index].spawn.expect("launched child")))
+            })
+            .expect("a Hornet is off the deck");
+
+        let deck = {
+            let owner = sim.substrate.entities.get_mut(carrier).unwrap();
+            let z = owner.position.exact_z_leptons().expect("revealed carrier") + 100;
+            owner.position.set_exact_z_leptons_for_test(Some(z));
+            owner.position
+        };
+        {
+            sim.substrate
+                .update_spawn_manager(carrier, |manager| {
+                    manager.set_target(None);
+                    manager.current_target = None;
+                    manager.slots[slot].state = SpawnSlotState::ComingHome;
+                })
+                .unwrap();
+        }
+        {
+            let child = sim.substrate.entities.get_mut(hornet).unwrap();
+            child.position = deck;
+            child
+                .position
+                .set_exact_z_leptons_for_test(deck.exact_z_leptons().map(|z| z + above_owner));
+        }
+        tick(&mut sim);
+
+        let state = sim
+            .substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .unwrap()
+            .slots[slot]
+            .state;
+        assert_eq!(
+            state == SpawnSlotState::Reloading,
+            docks,
+            "{above_owner} leptons above the carrier: {state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_landing_hornet_keeps_its_slot_and_reloads() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+    let tick = |sim: &mut Simulation| {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    };
+
+    for _ in 0..2 {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+        });
+        tick(&mut sim);
+    }
+    let (slot, hornet) = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .and_then(|m| {
+            m.slots
+                .iter()
+                .position(|s| s.state == SpawnSlotState::InFlight)
+                .map(|index| (index, m.slots[index].spawn.expect("launched child")))
+        })
+        .expect("a Hornet is off the deck");
+    assert!(
+        !sim.substrate
+            .entities
+            .get(hornet)
+            .unwrap()
+            .lifecycle
+            .in_limbo()
+    );
+
+    let deck = sim.substrate.entities.get(carrier).unwrap().position;
+    {
+        sim.substrate
+            .update_spawn_manager(carrier, |manager| {
+                manager.set_target(None);
+                manager.current_target = None;
+                manager.slots[slot].state = SpawnSlotState::ComingHome;
+            })
+            .unwrap();
+    }
+    {
+        let child = sim.substrate.entities.get_mut(hornet).unwrap();
+        child.position = deck;
+    }
+    tick(&mut sim);
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .unwrap();
+    assert_eq!(manager.slots[slot].state, SpawnSlotState::Reloading);
+    assert_eq!(
+        manager.slots[slot].spawn,
+        Some(hornet),
+        "the Limbo broadcast must not free a living child's slot"
+    );
+    assert_eq!(
+        manager.slots[slot].timer.duration(),
+        150,
+        "SpawnReloadRate, not the SpawnRegenRate rebuild"
+    );
+    assert!(
+        sim.substrate
+            .entities
+            .get(hornet)
+            .unwrap()
+            .lifecycle
+            .in_limbo()
+    );
+
+    sim.substrate.update_spawn_manager(carrier, |manager| {
+        manager.slots[slot].timer = CdTimer::default();
+    });
+    tick(&mut sim);
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .unwrap();
+    assert_eq!(manager.slots[slot].state, SpawnSlotState::ReadyDocked);
+    assert_eq!(manager.slots[slot].spawn, Some(hornet));
+}
+
+#[test]
+fn target_death_clears_the_wing_target() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+
+    sim.substrate.update_spawn_manager(carrier, |manager| {
+        manager.set_target(Some(TargetKind::Entity(target)));
+        manager.update_timer = CdTimer::default();
+    });
+    spawn_manager_ai(
+        &mut sim,
+        &rules,
+        carrier,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .map(|m| (m.current_target, m.mode)),
+        Some((
+            Some(TargetKind::Entity(target)),
+            SpawnManagerMode::Launching
+        )),
+        "fixture guard: the wing target is live before the kill"
+    );
+
+    sim.uninit(target);
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .expect("manager");
+    assert_eq!(
+        manager.current_target, None,
+        "a destroyed target is dropped the moment it expires"
+    );
+    assert_eq!(manager.queued_target, None);
+    assert_eq!(
+        manager.mode,
+        SpawnManagerMode::Idle,
+        "with no queued replacement the manager falls back to Idle"
+    );
+}
+
+#[test]
+fn queued_target_death_clears_only_the_queued_field() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let live = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn live target");
+    let queued = sim
+        .spawn_object("TARGET", "Yuri", 31, 10, 0, &rules)
+        .expect("spawn queued target");
+
+    sim.substrate.update_spawn_manager(carrier, |manager| {
+        manager.current_target = Some(TargetKind::Entity(live));
+        manager.queued_target = Some(TargetKind::Entity(queued));
+    });
+
+    sim.uninit(queued);
+
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .expect("manager");
+    assert_eq!(manager.current_target, Some(TargetKind::Entity(live)));
+    assert_eq!(manager.queued_target, None);
+}
+
+#[test]
+fn stop_cancels_a_v3s_queued_launch() {
+    let rules = make_spawner_rules();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let target = sim
+        .spawn_object("FRAGILE", "Yuri", 16, 10, 0, &rules)
+        .expect("spawn FRAGILE");
+
+    {
+        let entity = sim.substrate.entities.get_mut(v3).unwrap();
+        entity
+            .attack_target
+            .set_for_test(Some(crate::sim::combat::TargetKind::Entity(target)));
+    }
+    sim.substrate
+        .update_spawn_manager(v3, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+        })
+        .unwrap();
+
+    assert!(sim.apply_command(
+        "Russians",
+        &crate::sim::command::Command::Stop { entity_id: v3 },
+        Some(&rules)
+    ));
+    let manager = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager().cloned())
+            .unwrap()
+    };
+    let stopped = manager(&sim);
+    assert_eq!(stopped.queued_target, None);
+    assert_eq!(stopped.current_target, None);
+    assert_eq!(stopped.mode, SpawnManagerMode::Idle);
+
+    for _ in 0..2 {
+        sim.substrate
+            .update_spawn_manager(v3, |manager| manager.update_timer = CdTimer::default())
+            .unwrap();
+        spawn_manager_ai(
+            &mut sim,
+            &rules,
+            v3,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    }
+    assert_eq!(manager(&sim).slots[0].state, SpawnSlotState::ReadyDocked);
+}
+
+#[test]
+fn a_null_target_drops_the_managers_queued_retarget() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let dred = sim
+        .spawn_object("DRED", "Russians", 10, 10, 0, &rules)
+        .expect("spawn DRED");
+    let first = sim
+        .spawn_object("TARGET", "Yuri", 20, 10, 0, &rules)
+        .expect("spawn TARGET");
+    let second = sim
+        .spawn_object("TARGET", "Yuri", 22, 10, 0, &rules)
+        .expect("spawn TARGET");
+    {
+        let entity = sim.substrate.entities.get_mut(dred).unwrap();
+        entity
+            .attack_target
+            .set_for_test(Some(crate::sim::combat::TargetKind::Entity(second)));
+    }
+    sim.substrate
+        .update_spawn_manager(dred, |manager| {
+            manager.current_target = Some(TargetKind::Entity(first));
+            manager.mode = SpawnManagerMode::Launching;
+            manager.set_target(Some(TargetKind::Entity(second)));
+        })
+        .unwrap();
+
+    sim.assign_target_represented(
+        dred,
+        None,
+        &rules,
+        &mut crate::sim::world::FrameEffects::default(),
+    )
+    .expect("the DRED takes the setter");
+    let manager = sim
+        .substrate
+        .entities
+        .get(dred)
+        .and_then(|e| e.spawn_manager())
+        .unwrap();
+    assert_eq!(manager.queued_target, None);
+    assert_eq!(manager.current_target, Some(TargetKind::Entity(first)));
+    assert_eq!(manager.mode, SpawnManagerMode::Launching);
+}
+
+#[test]
+fn stop_recalls_a_carriers_attacking_wing() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+    let pass = |sim: &mut Simulation| {
+        sim.substrate
+            .update_spawn_manager(carrier, |manager| {
+                manager.update_timer = CdTimer::default();
+                manager.spawn_timer = CdTimer::default();
+            })
+            .unwrap();
+        spawn_manager_ai(
+            sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    };
+    let states = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .unwrap()
+            .slots
+            .iter()
+            .map(|slot| (slot.state, slot.spawn))
+            .collect::<Vec<_>>()
+    };
+    {
+        let entity = sim.substrate.entities.get_mut(carrier).unwrap();
+        entity
+            .attack_target
+            .set_for_test(Some(crate::sim::combat::TargetKind::Entity(target)));
+    }
+    sim.substrate
+        .update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+        })
+        .unwrap();
+    for _ in 0..8 {
+        pass(&mut sim);
+    }
+    assert!(
+        states(&sim)
+            .iter()
+            .all(|&(state, _)| state == SpawnSlotState::Attacking),
+        "fixture guard: the whole wing attacks: {:?}",
+        states(&sim)
+    );
+
+    assert!(sim.apply_command(
+        "Americans",
+        &crate::sim::command::Command::Stop { entity_id: carrier },
+        Some(&rules)
+    ));
+    pass(&mut sim);
+    for (state, hornet) in states(&sim) {
+        assert_eq!(state, SpawnSlotState::ComingHome);
+        let hornet = sim.substrate.entities.get(hornet.unwrap()).unwrap();
+        assert!(
+            hornet.attack_target.target().is_none(),
+            "the recall drops the target"
+        );
+    }
+}
+
+#[test]
+fn a_hornet_mid_pass_keeps_its_run_through_the_managers_re_issue() {
+    let rules = make_spawner_rules();
+    let mut sim = flat_sim();
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 30, 10, 0, &rules)
+        .expect("spawn TARGET");
+    let other = sim
+        .spawn_object("TARGET", "Yuri", 30, 20, 0, &rules)
+        .expect("spawn the other TARGET");
+    let pass = |sim: &mut Simulation, wing_target: Option<u64>| {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            if let Some(id) = wing_target {
+                manager.set_target(Some(TargetKind::Entity(id)));
+            }
+            manager.update_timer = CdTimer::default();
+        });
+        spawn_manager_ai(
+            sim,
+            &rules,
+            carrier,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+    };
+    for _ in 0..2 {
+        pass(&mut sim, Some(target));
+    }
+
+    let (slot, hornet) = {
+        let manager = sim
+            .substrate
+            .entities
+            .get(carrier)
+            .and_then(|e| e.spawn_manager())
+            .expect("manager");
+        manager
+            .slots
+            .iter()
+            .enumerate()
+            .find_map(|(i, s)| (s.state == SpawnSlotState::InFlight).then_some((i, s.spawn?)))
+            .expect("a launched Hornet")
+    };
+    sim.substrate
+        .update_spawn_manager(carrier, |manager| {
+            manager.slots[slot].state = SpawnSlotState::Attacking;
+        })
+        .unwrap();
+    let frame = sim.session.binary_frame() as i32;
+    let child = sim.substrate.entities.get_mut(hornet).unwrap();
+    child
+        .attack_target
+        .set_for_test(Some(crate::sim::combat::TargetKind::Entity(target)));
+    child
+        .seldom
+        .rearm_timer
+        .set_for_test(crate::sim::timer::CdTimer::started(frame, 7));
+    child.mission.set_current_for_test(
+        crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Attack),
+        7,
+    );
+    child
+        .ammo_mut()
+        .expect("Hornet ammo")
+        .set_current_for_test(1);
+
+    pass(&mut sim, None);
+    let child = sim.substrate.entities.get(hornet).unwrap();
+    assert_eq!(crate::sim::aircraft::attack_state(child), Some(7));
+    assert_eq!(
+        child.attack_target.target(),
+        Some(TargetKind::Entity(target)),
+        "the same target is not re-assigned"
+    );
+    assert_eq!(
+        child.seldom.rearm_timer.timer(),
+        crate::sim::timer::CdTimer::started(frame, 7)
+    );
+
+    pass(&mut sim, Some(other));
+    let child = sim.substrate.entities.get(hornet).unwrap();
+    assert_eq!(child.ammo().unwrap().current(), 0);
+    assert!(
+        child.attack_target.target().is_none(),
+        "the aircraft arm drops it"
+    );
+
+    pass(&mut sim, None);
+    let manager = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .unwrap();
+    assert_eq!(
+        manager.slots[slot].state,
+        SpawnSlotState::ComingHome,
+        "an empty Hornet is recalled"
+    );
+}
+
+struct StrafingSortie {
+    sim: Simulation,
+    carrier: u64,
+    wing: Vec<u64>,
+    bombs: BTreeMap<u64, Vec<u32>>,
+
+    navs: BTreeMap<u64, Vec<(u32, Option<crate::sim::components::NavTargetRef>)>>,
+}
+
+fn strafing_carrier_sortie(hornet_keys: &str) -> StrafingSortie {
+    let text = spawner_rules_text()
+        .replace(
+            "[HORNET]
+Name=Hornet
+",
+            &format!(
+                "[HORNET]
+Name=Hornet
+{hornet_keys}"
+            ),
+        )
+        .replace(
+            "[HornetBomb]
+Damage=60
+ROF=50
+Range=4
+Projectile=Invisible",
+            "[HornetBomb]
+Damage=60
+ROF=3
+Range=5
+Projectile=NormalBomb",
+        )
+        .replace(
+            "[Special]",
+            "[NormalBomb]
+ROT=1
+AG=yes
+
+[Special]",
+        )
+        .replace(
+            "[General]
+",
+            "[General]
+CurleyShuffle=yes
+",
+        );
+    let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&text))
+        .expect("strafing carrier rules");
+    let mut sim = Simulation::new();
+
+    sim.session.set_map_width_for_test(65);
+    sim.session.set_map_height_for_test(65);
+    sim.install_resolved_terrain_for_new_map(crate::map::resolved_terrain::test_flat_ground_grid(
+        65,
+    ));
+    sim.install_playfield_from_map_header(&crate::map::map_file::MapHeader {
+        theater: "TEMPERATE".into(),
+        fill: "Clear".into(),
+        level: 0,
+        width: 32,
+        height: 32,
+        local_left: 2,
+        local_top: 2,
+        local_width: 28,
+        local_height: 24,
+    });
+    assert!(sim.rebuild_dynamic_navigation(&rules));
+    for cell in [(20, 20), (34, 20)] {
+        assert!(
+            map_cell_in_bounds(sim.playfield_bounds(), sim.playfield_size_height(), cell),
+            "sortie start {cell:?}"
+        );
+        assert!(crate::sim::cell_rect::cell_is_in_playfield_height_aware(
+            (i32::from(cell.0), i32::from(cell.1)),
+            sim.playfield_bounds(),
+            sim.resolved_terrain.as_ref(),
+        ));
+    }
+    let carrier = sim
+        .spawn_object("CARRIER", "Americans", 20, 20, 0, &rules)
+        .expect("spawn CARRIER");
+    let target = sim
+        .spawn_object("TARGET", "Yuri", 34, 20, 0, &rules)
+        .expect("spawn TARGET");
+    let wing: Vec<u64> = sim
+        .substrate
+        .entities
+        .get(carrier)
+        .and_then(|e| e.spawn_manager())
+        .map(|m| m.slots.iter().filter_map(|s| s.spawn).collect())
+        .expect("manager");
+    assert_eq!(wing.len(), 3);
+    let hornet_bomb = sim.interner.intern("HornetBomb");
+    let mut bombs: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+    let mut navs: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+    for _ in 0..600 {
+        sim.substrate.update_spawn_manager(carrier, |manager| {
+            manager.set_target(Some(TargetKind::Entity(target)));
+        });
+        sim.fire_events.clear_for_test();
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+        let frame = sim.session.binary_frame();
+        for event in sim
+            .fire_events
+            .iter()
+            .filter(|e| e.weapon_id == hornet_bomb)
+        {
+            bombs.entry(event.attacker_id).or_default().push(frame);
+        }
+        for &hornet in &wing {
+            let nav = sim
+                .substrate
+                .entities
+                .get(hornet)
+                .and_then(|h| h.navigation.nav_com());
+            let seen = navs.entry(hornet).or_default();
+            if seen.last().is_none_or(|&(_, last)| last != nav) {
+                seen.push((frame, nav));
+            }
+        }
+    }
+    StrafingSortie {
+        sim,
+        carrier,
+        wing,
+        bombs,
+        navs,
+    }
+}
+
+#[test]
+#[ignore = "slow; run when changing what it covers"]
+fn every_hornet_of_a_carrier_wing_flies_a_whole_strafe_pass() {
+    for (shape, hornet_keys) in [("cruising", ""), ("Landable", "Landable=yes\nROT=3\n")] {
+        let sortie = strafing_carrier_sortie(hornet_keys);
+        for hornet in &sortie.wing {
+            let frames = sortie.bombs.get(hornet).map_or(&[][..], Vec::as_slice);
+            assert_eq!(
+                frames.len(),
+                5,
+                "{shape} Hornet {hornet}: one pass, five bombs: {:?}",
+                sortie.bombs
+            );
+            for pair in frames.windows(2) {
+                assert!(pair[1] - pair[0] >= 3, "a weapon ROF apart: {frames:?}");
+            }
+            assert_eq!(
+                sortie
+                    .sim
+                    .substrate
+                    .entities
+                    .get(*hornet)
+                    .and_then(|h| h.ammo())
+                    .map(|a| a.current()),
+                Some(0),
+                "{shape} Hornet {hornet}: the pass paid its one ammo"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_recalled_hornet_returns_to_the_carrier_reload_slot() {
+    use crate::sim::spawn_manager::SpawnSlotState;
+    let sortie = strafing_carrier_sortie("Landable=yes\nROT=3\n");
+    let carrier = sortie.sim.substrate.entities.get(sortie.carrier).unwrap();
+    let deck = crate::sim::movement::ground_pose::position_world_coord(&carrier.position);
+    let slots = &carrier.spawn_manager().unwrap().slots;
+    for hornet in &sortie.wing {
+        let navs = &sortie.navs[hornet];
+        assert!(
+            navs.iter().any(|&(_, nav)| nav
+                == Some(crate::sim::components::NavTargetRef::Object { id: sortie.carrier })),
+            "Hornet {hornet} is sent home to the Carrier: {navs:?}"
+        );
+        let h = sortie.sim.substrate.entities.get(*hornet).unwrap();
+        let landed = crate::sim::movement::ground_pose::position_world_coord(&h.position);
+        assert_eq!(
+            (landed.x / 256, landed.y / 256),
+            (deck.x / 256, deck.y / 256),
+            "Hornet {hornet} returns over the Carrier"
+        );
+        assert!(
+            (0..20).contains(&landed.z.wrapping_sub(deck.z)),
+            "Hornet {hornet} is within the native intake height"
+        );
+        assert!(h.lifecycle.in_limbo(), "Hornet {hornet} is taken in");
+        let slot = slots
+            .iter()
+            .find(|slot| slot.spawn == Some(*hornet))
+            .unwrap();
+        assert_eq!(slot.state, SpawnSlotState::Reloading, "Hornet {hornet}");
+    }
+}
+
+struct RetailLaunch {
+    missile: crate::sim::components::DriveCoord,
+    missile_exact_z: Option<i32>,
+    missile_height: i32,
+    owner: crate::sim::components::DriveCoord,
+    owner_facing: u16,
+    owner_dir: u8,
+    owner_burst: i32,
+}
+
+fn retail_launches(
+    rules: &RuleSet,
+    owner_type: &str,
+) -> (Simulation, u64, Vec<(u64, RetailLaunch)>) {
+    use crate::sim::movement::ground_pose::position_world_coord;
+
+    let mut sim = Simulation::new();
+    let house = sim.interner.intern("Russians");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            house, 0, None, true, 0, 10,
+        ));
+    crate::sim::arena_fixture::flat_arena(&mut sim, rules);
+    let terrain = sim.resolved_terrain.as_mut().unwrap();
+    for y in 0..32 {
+        for x in 0..32 {
+            terrain.cell_mut_for_test(x, y).unwrap().level = 4;
+        }
+    }
+
+    let owner = sim
+        .construct_object_limbo_at_height(
+            owner_type,
+            "Russians",
+            10,
+            10,
+            0x20,
+            4,
+            rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .expect("construct owner");
+    assert!(
+        sim.reveal_constructed_object_at_height(
+            owner,
+            10,
+            10,
+            0x20,
+            4,
+            crate::sim::world::PlacementEvidence::MarkSucceeded,
+            rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .is_some()
+    );
+    {
+        let entity = sim.substrate.entities.get_mut(owner).unwrap();
+        entity.seldom.weapon_burst.complete_shot(2);
+        assert_eq!(entity.seldom.weapon_burst.index(), 1);
+    }
+    let slots = sim
+        .substrate
+        .update_spawn_manager(owner, |manager| {
+            manager.current_target = Some(TargetKind::Cell(20, 10));
+            manager.mode = SpawnManagerMode::Launching;
+            manager.slots.len()
+        })
+        .expect("missile pool");
+
+    let mut launches = Vec::new();
+    for slot in 0..slots {
+        sim.substrate
+            .update_spawn_manager(owner, |manager| {
+                manager.update_timer = CdTimer::default();
+                manager.spawn_timer = CdTimer::default();
+            })
+            .unwrap();
+        spawn_manager_ai(
+            &mut sim,
+            rules,
+            owner,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        let frame = sim.session.binary_frame();
+        let owner_entity = sim.substrate.entities.get(owner).unwrap();
+        let child = owner_entity.spawn_manager().unwrap().slots[slot]
+            .spawn
+            .expect("the slot keeps its missile");
+        let missile = sim.substrate.entities.get(child).unwrap();
+        assert!(!missile.lifecycle.in_limbo(), "slot {slot} launched");
+        launches.push((
+            child,
+            RetailLaunch {
+                missile: position_world_coord(&missile.position),
+                missile_exact_z: missile.position.exact_z_leptons(),
+                missile_height: crate::sim::movement::air_movement::current_fly_height(
+                    missile,
+                    sim.resolved_terrain.as_ref(),
+                ),
+                owner: position_world_coord(&owner_entity.position),
+                owner_facing: owner_entity.body_facing.current(frame),
+                owner_dir: owner_entity.body_facing_dir(frame),
+                owner_burst: owner_entity.seldom.weapon_burst.index(),
+            },
+        ));
+    }
+    (sim, owner, launches)
+}
+
+#[test]
+fn ares_own_detach_all_keeps_the_docked_missile() {
+    let _ares = crate::rules::ares_switch::read_ares_way(true);
+    let rules = make_spawner_rules();
+    let mut sim = missile_sim();
+    let v3 = sim
+        .spawn_object("V3", "Russians", 10, 10, 0, &rules)
+        .expect("spawn V3");
+    let docked = |sim: &Simulation| {
+        sim.substrate
+            .entities
+            .get(v3)
+            .and_then(|e| e.spawn_manager().cloned())
+            .unwrap()
+            .slots[0]
+            .spawn
+    };
+    let missile = docked(&sim).expect("a docked missile");
+    sim.detach_all_pointer_expired(v3, &rules, &mut crate::sim::world::FrameEffects::default());
+    assert_eq!(docked(&sim), Some(missile));
+    assert!(
+        sim.substrate
+            .entities
+            .get(missile)
+            .unwrap()
+            .lifecycle
+            .object_alive()
+    );
+}
+
+#[test]
+fn spawn_manager_store_owns_mutations_and_clears_both_copies() {
+    let rules = make_spawner_rules();
+    let mut sim = Simulation::new();
+    let dred = sim
+        .spawn_object("DRED", "Russians", 10, 10, 0, &rules)
+        .expect("spawn DRED");
+    assert!(sim.substrate.spawn_manager(dred).is_some());
+
+    sim.substrate
+        .update_spawn_manager(dred, |manager| {
+            manager.mode = SpawnManagerMode::Returning;
+        })
+        .expect("dread spawn manager");
+    assert_eq!(
+        sim.substrate.spawn_manager(dred).unwrap().mode(),
+        SpawnManagerMode::Returning
+    );
+    assert_eq!(
+        sim.substrate
+            .entities
+            .get(dred)
+            .unwrap()
+            .spawn_manager()
+            .unwrap()
+            .mode(),
+        SpawnManagerMode::Returning
+    );
+
+    sim.substrate.remove_spawn_manager(dred);
+    assert!(sim.substrate.spawn_manager(dred).is_none());
+    assert!(
+        sim.substrate
+            .entities
+            .get(dred)
+            .unwrap()
+            .spawn_manager()
+            .is_none()
+    );
+}

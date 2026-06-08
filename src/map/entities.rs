@@ -1,0 +1,742 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable
+    )
+)]
+
+use std::borrow::Cow;
+
+use crate::rules::ini_parser::{IniFile, IniSection};
+use crate::rules::ini_value::{crt_atoi, strtok};
+use crate::rules::mission_data::MissionType;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum EntityCategory {
+
+    Unit,
+
+    Infantry,
+
+    Structure,
+
+    Aircraft,
+}
+
+impl EntityCategory {
+
+    pub(crate) const fn is_foot(self) -> bool {
+        matches!(self, Self::Unit | Self::Infantry | Self::Aircraft)
+    }
+}
+
+impl From<crate::rules::object_type::ObjectCategory> for EntityCategory {
+
+    fn from(category: crate::rules::object_type::ObjectCategory) -> Self {
+        use crate::rules::object_type::ObjectCategory;
+        match category {
+            ObjectCategory::Infantry => Self::Infantry,
+            ObjectCategory::Vehicle => Self::Unit,
+            ObjectCategory::Aircraft => Self::Aircraft,
+            ObjectCategory::Building => Self::Structure,
+        }
+    }
+}
+
+impl From<EntityCategory> for crate::rules::object_type::ObjectCategory {
+
+    fn from(category: EntityCategory) -> Self {
+        match category {
+            EntityCategory::Infantry => Self::Infantry,
+            EntityCategory::Unit => Self::Vehicle,
+            EntityCategory::Aircraft => Self::Aircraft,
+            EntityCategory::Structure => Self::Building,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MapEntity {
+
+    pub owner: String,
+
+    pub type_id: String,
+
+    pub health: i32,
+
+    pub cell_x: u16,
+
+    pub cell_y: u16,
+
+    pub facing: u8,
+
+    pub category: EntityCategory,
+
+    pub sub_cell: u8,
+
+    pub veterancy: Option<i32>,
+
+    pub high: bool,
+
+    pub mission: Option<MissionType>,
+
+    pub recruitable_a: bool,
+
+    pub recruitable_b: bool,
+
+    pub group: i32,
+
+    pub follows: Option<i32>,
+
+    pub structure_columns: StructureColumns,
+
+    pub structure_ai_sellable: bool,
+
+    pub structure_ai_repairable: bool,
+
+    pub structure_online: bool,
+
+    pub trigger_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructureColumns {
+
+    pub upgrade_count: i32,
+
+    pub light_behaviour: i32,
+
+    pub upgrade_tokens: [Option<String>; 3],
+}
+
+impl Default for StructureColumns {
+    fn default() -> Self {
+        Self {
+            upgrade_count: 0,
+            light_behaviour: 1,
+            upgrade_tokens: [None, None, None],
+        }
+    }
+}
+
+const MISSION_FIELD_INDEX: usize = 6;
+
+fn parse_mission_field(fields: &[&str]) -> Option<MissionType> {
+    fields
+        .get(MISSION_FIELD_INDEX)
+        .copied()
+        .and_then(MissionType::from_map_name)
+}
+
+pub fn parse_map_entities(ini: &IniFile, signed_new_ini_format: i32) -> Vec<MapEntity> {
+    let mut entities: Vec<MapEntity> = Vec::new();
+
+    if let Some(section) = ini.section("Units") {
+        parse_units_section(section, signed_new_ini_format, &mut entities);
+    }
+    if let Some(section) = ini.section("Aircraft") {
+        parse_aircraft_section(section, signed_new_ini_format, &mut entities);
+    }
+    if let Some(section) = ini.section("Infantry") {
+        parse_infantry_section(section, signed_new_ini_format, &mut entities);
+    }
+    if let Some(section) = ini.section("Structures") {
+        parse_structures_section(section, signed_new_ini_format, &mut entities);
+    }
+
+    log::info!(
+        "Parsed {} map entities ({} units, {} aircraft, {} infantry, {} structures)",
+        entities.len(),
+        entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Unit)
+            .count(),
+        entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Aircraft)
+            .count(),
+        entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Infantry)
+            .count(),
+        entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Structure)
+            .count(),
+    );
+
+    entities
+}
+
+fn object_line_fields<'a>(
+    section: &'a IniSection,
+    key: &str,
+    signed_new_ini_format: i32,
+) -> Vec<Cow<'a, str>> {
+    let mut fields: Vec<Cow<'a, str>> =
+        section.read_name(key, 0x80).map_or_else(Vec::new, |value| {
+            strtok(value, &[',']).map(Cow::Borrowed).collect()
+        });
+    if signed_new_ini_format < 4 && fields.len() > 3 {
+        let packed = crt_atoi(&fields[3]);
+        fields.splice(
+            3..4,
+            [packed % 128, packed / 128].map(|value| Cow::Owned(value.to_string())),
+        );
+    }
+    fields
+}
+
+fn parse_units_section(
+    section: &IniSection,
+    signed_new_ini_format: i32,
+    entities: &mut Vec<MapEntity>,
+) {
+    for key in section.keys() {
+        let line = object_line_fields(section, key, signed_new_ini_format);
+        let fields: Vec<&str> = line.iter().map(AsRef::as_ref).collect();
+        if fields.len() < 6 {
+            log::warn!(
+                "[Units] key {}: expected >= 6 fields, got {}",
+                key,
+                fields.len()
+            );
+            continue;
+        }
+        let Some(entity) = parse_common_fields(&fields, EntityCategory::Unit, key) else {
+            continue;
+        };
+        entities.push(entity);
+    }
+}
+
+fn parse_infantry_section(
+    section: &IniSection,
+    signed_new_ini_format: i32,
+    entities: &mut Vec<MapEntity>,
+) {
+    for key in section.keys() {
+        let line = object_line_fields(section, key, signed_new_ini_format);
+        let fields: Vec<&str> = line.iter().map(AsRef::as_ref).collect();
+        if fields.len() < 8 {
+            log::warn!(
+                "[Infantry] key {}: expected >= 8 fields, got {}",
+                key,
+                fields.len()
+            );
+            continue;
+        }
+        let owner: String = fields[0].to_string();
+        let type_id: String = fields[1].to_string();
+        let health: i32 = crt_atoi(fields[2]);
+        let Some(cell_x) = cell_coordinate(fields[3]) else {
+            log::warn!("[Infantry] key {}: invalid X '{}'", key, fields[3]);
+            continue;
+        };
+        let Some(cell_y) = cell_coordinate(fields[4]) else {
+            log::warn!("[Infantry] key {}: invalid Y '{}'", key, fields[4]);
+            continue;
+        };
+        let sub_cell: u8 = u8::try_from(crt_atoi(fields[5])).unwrap_or(0).min(4);
+
+        let facing: u8 = facing_field(fields[7]);
+        let veterancy = veterancy_field(fields.get(9).copied());
+
+        entities.push(MapEntity {
+            owner,
+            type_id,
+            health,
+            cell_x,
+            cell_y,
+            facing,
+            category: EntityCategory::Infantry,
+            sub_cell,
+            veterancy,
+            high: atoi_flag(fields.get(11).copied()),
+            mission: parse_mission_field(&fields),
+            recruitable_a: recruitment_flag(fields.get(12).copied()),
+            recruitable_b: recruitment_flag(fields.get(13).copied()),
+            group: fields.get(10).map_or(-1, |value| crt_atoi(value)),
+            follows: None,
+            structure_columns: StructureColumns::default(),
+            structure_ai_sellable: false,
+            structure_ai_repairable: false,
+            structure_online: true,
+            trigger_tag: fields.get(8).map(|value| (*value).to_owned()),
+        });
+    }
+}
+
+fn parse_structures_section(
+    section: &IniSection,
+    signed_new_ini_format: i32,
+    entities: &mut Vec<MapEntity>,
+) {
+    for key in section.keys() {
+        let line = object_line_fields(section, key, signed_new_ini_format);
+        let fields: Vec<&str> = line.iter().map(AsRef::as_ref).collect();
+        if fields.len() < 6 {
+            log::warn!(
+                "[Structures] key {}: expected >= 6 fields, got {}",
+                key,
+                fields.len()
+            );
+            continue;
+        }
+        let Some(mut entity) = parse_common_fields(&fields, EntityCategory::Structure, key) else {
+            continue;
+        };
+        entity.structure_columns = StructureColumns {
+            upgrade_count: fields.get(10).map_or(0, |value| crt_atoi(value)),
+            light_behaviour: fields.get(11).map_or(1, |value| crt_atoi(value)),
+            upgrade_tokens: std::array::from_fn(|slot| {
+                fields.get(12 + slot).map(|value| (*value).to_owned())
+            }),
+        };
+        entity.structure_ai_sellable = atoi_flag(fields.get(7).copied());
+        entity.structure_ai_repairable = atoi_flag(fields.get(15).copied());
+        entity.structure_online = fields.get(9).is_none_or(|value| crt_atoi(value) != 0);
+        entities.push(entity);
+    }
+}
+
+fn parse_aircraft_section(
+    section: &IniSection,
+    signed_new_ini_format: i32,
+    entities: &mut Vec<MapEntity>,
+) {
+    for key in section.keys() {
+        let line = object_line_fields(section, key, signed_new_ini_format);
+        let fields: Vec<&str> = line.iter().map(AsRef::as_ref).collect();
+        if fields.len() < 6 {
+            log::warn!(
+                "[Aircraft] key {}: expected >= 6 fields, got {}",
+                key,
+                fields.len()
+            );
+            continue;
+        }
+        let Some(entity) = parse_common_fields(&fields, EntityCategory::Aircraft, key) else {
+            continue;
+        };
+        entities.push(entity);
+    }
+}
+
+fn parse_common_fields(fields: &[&str], category: EntityCategory, key: &str) -> Option<MapEntity> {
+    let owner: String = fields[0].to_string();
+    let type_id: String = fields[1].to_string();
+    let health: i32 = crt_atoi(fields[2]);
+
+    let Some(cell_x) = cell_coordinate(fields[3]) else {
+        log::warn!("[{:?}] key {}: invalid X '{}'", category, key, fields[3]);
+        return None;
+    };
+    let Some(cell_y) = cell_coordinate(fields[4]) else {
+        log::warn!("[{:?}] key {}: invalid Y '{}'", category, key, fields[4]);
+        return None;
+    };
+
+    let facing: u8 = facing_field(fields[5]);
+
+    let veterancy = match category {
+        EntityCategory::Structure => None,
+        _ => veterancy_field(fields.get(8).copied()),
+    };
+
+    let mission: Option<MissionType> = match category {
+        EntityCategory::Unit | EntityCategory::Aircraft => parse_mission_field(fields),
+        EntityCategory::Structure | EntityCategory::Infantry => None,
+    };
+    let (recruitable_a, recruitable_b) = match category {
+        EntityCategory::Structure => (true, true),
+        EntityCategory::Aircraft => (
+            recruitment_flag(fields.get(10).copied()),
+            recruitment_flag(fields.get(11).copied()),
+        ),
+        EntityCategory::Unit | EntityCategory::Infantry => (
+            recruitment_flag(fields.get(12).copied()),
+            recruitment_flag(fields.get(13).copied()),
+        ),
+    };
+
+    Some(MapEntity {
+        owner,
+        type_id,
+        health,
+        cell_x,
+        cell_y,
+        facing,
+        category,
+        sub_cell: 0,
+        veterancy,
+        high: matches!(category, EntityCategory::Unit) && atoi_flag(fields.get(10).copied()),
+        mission,
+        recruitable_a,
+        recruitable_b,
+        group: if category == EntityCategory::Structure {
+            -1
+        } else {
+            fields.get(9).map_or(-1, |value| crt_atoi(value))
+        },
+        follows: if category == EntityCategory::Unit {
+            fields.get(11).map(|value| crt_atoi(value))
+        } else {
+            None
+        },
+        structure_columns: StructureColumns::default(),
+        structure_ai_sellable: false,
+        structure_ai_repairable: false,
+        structure_online: true,
+        trigger_tag: fields
+            .get(if category == EntityCategory::Structure {
+                6
+            } else {
+                7
+            })
+            .map(|value| (*value).to_owned()),
+    })
+}
+
+fn cell_coordinate(token: &str) -> Option<u16> {
+    u16::try_from(crt_atoi(token) as i16).ok()
+}
+
+fn facing_field(token: &str) -> u8 {
+    crt_atoi(token).clamp(0, 255) as u8
+}
+
+fn veterancy_field(token: Option<&str>) -> Option<i32> {
+    token.map(crt_atoi)
+}
+
+fn atoi_flag(token: Option<&str>) -> bool {
+    token.is_some_and(|token| crt_atoi(token) != 0)
+}
+
+fn recruitment_flag(token: Option<&str>) -> bool {
+    token.is_none_or(|token| crt_atoi(token) != 0)
+}
+
+#[cfg(all(test, tests_map))]
+mod tests {
+    use super::*;
+    use crate::rules::ini_parser::IniFile;
+
+    #[test]
+    fn authored_health_preserves_signed_dword_before_class_admission() {
+        for section in ["Units", "Aircraft", "Infantry", "Structures"] {
+            for health in [i32::MIN, -1, 0, 256, 512, i32::MAX] {
+                let ini = IniFile::from_str(&format!(
+                    "[{section}]\n0=Americans,TYPE,{health},30,40,0,Guard,0,None,0,-1,false,true,false\n"
+                ));
+                let entities = parse_map_entities(&ini, 4);
+                assert_eq!(entities.len(), 1, "{section}");
+                assert_eq!(entities[0].health, health, "{section}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_units() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Americans,MTNK,256,30,40,64,Guard,None,0,-1,0,-1,1,0\n\
+             1=Soviet,HTNK,200,50,60,128,Guard,None,100,-1,0,-1,0,0\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 2);
+
+        assert_eq!(entities[0].owner, "Americans");
+        assert_eq!(entities[0].type_id, "MTNK");
+        assert_eq!(entities[0].health, 256);
+        assert_eq!(entities[0].cell_x, 30);
+        assert_eq!(entities[0].cell_y, 40);
+        assert_eq!(entities[0].facing, 64);
+        assert_eq!(entities[0].category, EntityCategory::Unit);
+        assert_eq!(entities[0].veterancy, Some(0));
+        assert!(!entities[0].high);
+        assert!(entities[0].recruitable_a);
+        assert!(!entities[0].recruitable_b);
+
+        assert_eq!(entities[1].owner, "Soviet");
+        assert_eq!(entities[1].type_id, "HTNK");
+        assert_eq!(entities[1].health, 200);
+        assert_eq!(entities[1].facing, 128);
+        assert_eq!(entities[1].veterancy, Some(100));
+        assert!(!entities[1].high);
+        assert!(!entities[1].recruitable_a);
+        assert!(!entities[1].recruitable_b);
+    }
+
+    #[test]
+    fn structures_online_token_uses_native_default_and_crt_flags() {
+
+        let ini = IniFile::from_str(
+            "[Structures]\n0=A,B,256,1,1,0\n1=A,B,256,2,1,0,None,0,0,0\n2=A,B,256,3,1,0,None,0,0,-7tail\n3=A,B,256,4,1,0,None,0,0,bogus\n",
+        );
+        assert_eq!(
+            parse_map_entities(&ini, 4)
+                .iter()
+                .map(|e| e.structure_online)
+                .collect::<Vec<_>>(),
+            [true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn structures_carry_their_ai_sellable_and_ai_repairable_fields() {
+        let ini = IniFile::from_str(
+            "[Structures]\n\
+             0=Americans,GAPOWR,256,15,25,0,None,1,0,1,0,0,None,None,None,1,0\n\
+             1=Americans,GAPOWR,256,17,25,0,None,0,1,1,0,0,None,None,None,1,0\n\
+             2=Americans,GAPOWR,256,19,25,0,None\n\
+             3=Americans,GAPOWR,256,21,25,0,None,true\n",
+        );
+        let entities = parse_map_entities(&ini, 4);
+        let sellable: Vec<bool> = entities
+            .iter()
+            .map(|entity| entity.structure_ai_sellable)
+            .collect();
+        assert_eq!(sellable, [true, false, false, false]);
+        let repairable: Vec<bool> = entities
+            .iter()
+            .map(|entity| entity.structure_ai_repairable)
+            .collect();
+        assert_eq!(repairable, [true, true, false, false]);
+
+        assert!(entities.iter().all(|entity| entity.veterancy.is_none()));
+    }
+
+    #[test]
+    fn structures_keep_upgrade_and_light_columns_as_authored() {
+        let ini = IniFile::from_str(
+            "[Structures]\n\
+             0=Americans,GAPOWR,256,15,25,0,None,1,0,1,2,0,GAPOWRUP,None,IGNORED,0,1\n\
+             1=Americans,GAPOWR,256,17,25,0,None,1,0,1\n",
+        );
+
+        let entities = parse_map_entities(&ini, 4);
+
+        assert_eq!(
+            entities[0].structure_columns,
+            StructureColumns {
+                upgrade_count: 2,
+                light_behaviour: 0,
+                upgrade_tokens: [
+                    Some("GAPOWRUP".to_owned()),
+                    Some("None".to_owned()),
+                    Some("IGNORED".to_owned()),
+                ],
+            }
+        );
+        assert_eq!(entities[1].structure_columns, StructureColumns::default());
+    }
+
+    #[test]
+    fn old_format_object_lines_read_one_packed_cell() {
+
+        let ini = IniFile::from_str(
+            "[Units]\n0=Americans,MTNK,256,10372,64,Guard,None,0,-1,0,-1,1,1\n\
+             [Infantry]\n0=Americans,E1,256,10372,2,Guard,32,None,0,-1,0,1,1\n\
+             [Structures]\n0=Americans,GAPOWR,256,10372,96,None,1,0,1,0,0,None,None,None,0,1\n",
+        );
+
+        let old = parse_map_entities(&ini, 3);
+        let cells: Vec<_> = old.iter().map(|e| (e.cell_x, e.cell_y)).collect();
+        assert_eq!(cells, [(4, 81); 3]);
+        assert_eq!((old[0].facing, old[1].facing, old[1].sub_cell), (64, 32, 2));
+        assert_eq!(
+            (old[2].facing, old[2].structure_columns.light_behaviour),
+            (96, 0)
+        );
+
+        assert!(parse_map_entities(&ini, 4).iter().all(|e| e.cell_y != 81));
+    }
+
+    #[test]
+    fn test_parse_aircraft() {
+        let ini: IniFile = IniFile::from_str(
+            "[Aircraft]\n\
+             0=Soviet,DRON,256,50,50,0,Guard,None,0,-1,1,1\n\
+             1=Soviet,DRON,256,51,50,0,Guard,None,0,-1,1,0\n\
+             2=Soviet,DRON,256,52,50,0,Guard,None,0,-1\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 3);
+        assert_eq!(entities[0].type_id, "DRON");
+        assert_eq!(entities[0].category, EntityCategory::Aircraft);
+        assert!(!entities[0].high);
+        let recruitment: Vec<(bool, bool)> = entities
+            .iter()
+            .map(|entity| (entity.recruitable_a, entity.recruitable_b))
+            .collect();
+        assert_eq!(recruitment, [(true, true), (true, false), (true, true)]);
+    }
+
+    #[test]
+    fn test_parse_high_for_units_and_infantry() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Americans,MTNK,256,30,40,64,Guard,None,0,-1,1,-1,0,0\n\
+             [Infantry]\n\
+             0=Soviet,E1,256,10,20,2,Guard,192,None,200,-1,1,0\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 2);
+        assert!(entities[0].high);
+        assert!(entities[1].high);
+    }
+
+    #[test]
+    fn test_unit_high_uses_atoi_nonzero_semantics() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Americans,MTNK,256,30,40,64,Guard,None,0,-1,yes,-1,false,false\n\
+             1=Americans,MTNK,256,31,40,64,Guard,None,0,-1,1,-1,false,false\n\
+             2=Americans,MTNK,256,32,40,64,Guard,None,0,-1,-1,-1,false,false\n\
+             3=Americans,MTNK,256,33,40,64,Guard,None,0,-1\n\
+             4=Americans,MTNK,256,34,40,64,Guard,None,0,-1,garbage,-1,false,false\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 5);
+
+        assert!(!entities[0].high, "High=yes parses as atoi 0");
+        assert!(entities[1].high, "High=1 parses as nonzero");
+        assert!(entities[2].high, "High=-1 parses as nonzero");
+        assert!(!entities[3].high, "missing High defaults false");
+        assert!(!entities[4].high, "nonnumeric High parses as atoi 0");
+    }
+
+    #[test]
+    fn gsi_04_05_missing_recruitment_tail_defaults_both_bytes_true() {
+        let ini = IniFile::from_str(
+            "[Units]\n0=Americans,MTNK,256,30,40,64,Guard,None,0,-1\n\
+             [Infantry]\n0=Soviet,E1,256,10,20,2,Guard,192\n",
+        );
+        let entities = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 2);
+        for entity in entities {
+            assert!(entity.recruitable_a);
+            assert!(entity.recruitable_b);
+        }
+    }
+
+    #[test]
+    fn retail_lines_resolve_their_authored_mission() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Neutral,PTRUCK,256,123,85,0,Sticky,None,0,-1,0,-1,1,1\n\
+             1=Neutral,TRUCKA,256,69,101,0,Guard,None,0,-1,0,-1,1,1\n\
+             [Infantry]\n\
+             0=Neutral,CIVBTM,256,113,68,2,Sticky,192,None,0,-1,0,1,1\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 3);
+
+        assert_eq!(entities[0].type_id, "PTRUCK");
+        assert_eq!(entities[0].mission, Some(MissionType::Sticky));
+        assert_eq!(entities[0].facing, 0);
+        assert_eq!(entities[1].mission, Some(MissionType::Guard));
+
+        let infantry = &entities[2];
+        assert_eq!(infantry.category, EntityCategory::Infantry);
+        assert_eq!(infantry.mission, Some(MissionType::Sticky));
+        assert_eq!(infantry.sub_cell, 2);
+        assert_eq!(infantry.facing, 192);
+    }
+
+    #[test]
+    fn map_mission_column_matches_mission_from_name() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Neutral,HTNK,256,50,50,0,Sleep,None,0,-1,0,-1,1,1\n\
+             1=Neutral,HTNK,256,51,50,0,Area Guard,None,0,-1,0,-1,1,1\n\
+             2=Neutral,HTNK,256,52,50,0,Nonsense,None,0,-1,0,-1,1,1\n\
+             3=Neutral,HTNK,256,53,50,0,sticky,None,0,-1,0,-1,1,1\n\
+             4=Neutral,HTNK,256,54,50,0\n\
+             [Aircraft]\n\
+             0=Soviet,DRON,256,60,60,0,Sleep,None,0,-1,false,false\n\
+             [Structures]\n\
+             0=Americans,GAPOWR,256,15,25,0,None,true,false,true,0,0,None,None,None,false,true\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+
+        let units: Vec<&MapEntity> = entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Unit)
+            .collect();
+        assert_eq!(units.len(), 5);
+        assert_eq!(units[0].mission, Some(MissionType::Sleep));
+        assert_eq!(
+            units[1].mission,
+            Some(MissionType::AreaGuard),
+            "the spaced name must resolve"
+        );
+        assert_eq!(
+            units[2].mission, None,
+            "an unknown name is the -1 sentinel, not Sleep(0)"
+        );
+        assert_eq!(units[3].mission, Some(MissionType::Sticky));
+        assert_eq!(units[4].mission, None, "a line with no MISSION field");
+
+        let aircraft = entities
+            .iter()
+            .find(|e| e.category == EntityCategory::Aircraft)
+            .expect("aircraft parsed");
+        assert_eq!(aircraft.mission, Some(MissionType::Sleep));
+
+        let structure = entities
+            .iter()
+            .find(|e| e.category == EntityCategory::Structure)
+            .expect("structure parsed");
+        assert_eq!(
+            structure.mission, None,
+            "[Structures] has no MISSION column; index 6 there is the TAG"
+        );
+    }
+
+    #[test]
+    fn test_malformed_lines_skipped() {
+        let ini: IniFile = IniFile::from_str(
+            "[Units]\n\
+             0=Americans,MTNK\n\
+             1=Soviet,HTNK,256,50,60,128,Guard,None,0,-1,false,-1,false,false\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].type_id, "HTNK");
+    }
+
+    #[test]
+    fn map_entities_follow_native_loader_order_not_file_section_order() {
+        let ini: IniFile = IniFile::from_str(
+            "[Structures]\n\
+             0=Americans,GAPOWR,256,15,25,0,None,1,0,1,0,0,None,None,None,0,1\n\
+             [Infantry]\n\
+             0=Soviet,E1,256,10,20,0,Guard,0,None,0,-1,0,1,0\n\
+             [Aircraft]\n\
+             0=Soviet,DRON,256,50,50,0,Guard,None,0,-1,1,1\n\
+             [Units]\n\
+             0=Americans,MTNK,256,30,40,64,Guard,None,0,-1,0,-1,1,0\n",
+        );
+        let entities: Vec<MapEntity> = parse_map_entities(&ini, 4);
+        assert_eq!(entities.len(), 4);
+        assert_eq!(
+            entities
+                .iter()
+                .map(|entity| (entity.category, entity.type_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (EntityCategory::Unit, "MTNK"),
+                (EntityCategory::Aircraft, "DRON"),
+                (EntityCategory::Infantry, "E1"),
+                (EntityCategory::Structure, "GAPOWR"),
+            ]
+        );
+    }
+}

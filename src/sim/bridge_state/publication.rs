@@ -1,0 +1,348 @@
+use super::ramp_repair::Family;
+use super::{Axis, Phase};
+
+#[cfg(all(test, tests_sim_a_b))]
+#[path = "publication_tests.rs"]
+mod tests;
+
+pub(crate) type CellCoord = (i16, i16);
+
+pub(crate) trait BridgePublicationHost {
+
+    type Cell: Copy;
+    fn lookup(&mut self, coord: CellCoord) -> Self::Cell;
+    fn coord(&self, cell: Self::Cell) -> CellCoord;
+    fn flags(&self, cell: Self::Cell) -> u32;
+    fn state(&self, cell: Self::Cell) -> u8;
+    fn write_flags(&mut self, cell: Self::Cell, flags: u32);
+    fn write_state(&mut self, cell: Self::Cell, state: u8);
+
+    fn write_anchor(&mut self, cell: Self::Cell, anchor: Option<Self::Cell>);
+
+    fn clear_overlay(&mut self, cell: Self::Cell);
+
+    fn corrected_deck_at(&self, coord: CellCoord) -> Option<i16>;
+    fn fallout(&mut self, cell: Self::Cell, corrected_deck_level: Option<i16>);
+    fn radar(&mut self, cell: Self::Cell);
+
+    fn perpendicular(
+        &mut self,
+        coord: CellCoord,
+        axis: Axis,
+        phase: Phase,
+        direction: u8,
+        family: Family,
+    );
+
+    fn rim(&mut self, coord: CellCoord, family: Family);
+
+    fn zones(&mut self, query: CellCoord);
+
+    fn tile(&self, cell: Self::Cell) -> i32;
+    fn subtile(&self, cell: Self::Cell) -> u8;
+    fn level(&self, cell: Self::Cell) -> i8;
+
+    fn flood(&mut self, coord: CellCoord, tile: i32, level: i32);
+
+    fn recalc_zones(&mut self, cells: &[CellCoord]);
+
+    fn middles(&self, family: Family) -> Option<(i32, [i32; 2])>;
+}
+
+fn step(coord: CellCoord, direction: u8) -> CellCoord {
+    let (dx, dy) = crate::util::direction::DIRECTION_DELTAS[usize::from(direction & 7)];
+    (
+        coord.0.wrapping_add(dx as i16),
+        coord.1.wrapping_add(dy as i16),
+    )
+}
+
+fn finish_slot<H: BridgePublicationHost>(
+    host: &mut H,
+    cell: H::Cell,
+    direction: u8,
+    set: bool,
+    corrected_deck_level: Option<i16>,
+) {
+    host.write_state(
+        cell,
+        if set {
+            crate::map::bridge_facts::bridge_setter_state(direction)
+        } else {
+            0
+        },
+    );
+    if !set {
+        host.fallout(cell, corrected_deck_level);
+    }
+    host.radar(cell);
+}
+
+pub(crate) fn set_bridge_direction<H: BridgePublicationHost>(
+    host: &mut H,
+    anchor: H::Cell,
+    direction: u8,
+    set: bool,
+) {
+    debug_assert!(matches!(direction, 0 | 6));
+    let intact = u32::from(set);
+    let structural = intact << 8;
+    let transition = intact << 9;
+    let forward = intact << 12;
+    let extra = intact << 16;
+    let destroyed = u32::from(!set) << 10;
+    let direction_zero = u32::from(direction == 0) << 11;
+
+    let decks = (!set).then(|| {
+        let center = host.coord(anchor);
+        let first = step(center, direction);
+        [
+            center,
+            first,
+            step(first, direction),
+            step(center, direction ^ 4),
+        ]
+        .map(|coord| (coord, host.corrected_deck_at(coord)))
+    });
+    let deck_for = |host: &H, cell| {
+        let decks = decks.as_ref()?;
+        let coord = host.coord(cell);
+        decks
+            .iter()
+            .find(|&&(captured, _)| captured == coord)
+            .map_or_else(|| host.corrected_deck_at(coord), |&(_, level)| level)
+    };
+
+    let deck = deck_for(host, anchor);
+
+    host.write_state(
+        anchor,
+        crate::map::bridge_facts::bridge_setter_state(direction),
+    );
+    host.write_flags(
+        anchor,
+        (host.flags(anchor) & 0xfffe_e07f)
+            | structural
+            | transition
+            | forward
+            | extra
+            | destroyed
+            | (intact << 7)
+            | direction_zero,
+    );
+    finish_slot(host, anchor, direction, set, deck);
+
+    let mut cell = host.lookup(step(host.coord(anchor), direction));
+    let deck = deck_for(host, cell);
+    host.write_anchor(cell, set.then_some(anchor));
+    host.write_flags(
+        cell,
+        ((host.flags(cell) & 0xfffe_e8ff) | structural | transition | forward | extra | destroyed)
+            & 0xffff_f7ff
+            | direction_zero,
+    );
+    finish_slot(host, cell, direction, set, deck);
+
+    cell = host.lookup(step(host.coord(cell), direction));
+    let deck = deck_for(host, cell);
+    host.write_anchor(cell, set.then_some(anchor));
+    host.write_flags(
+        cell,
+        ((host.flags(cell) & 0xfffe_e8ff) | structural | forward | extra | destroyed) & 0xffff_f7ff
+            | direction_zero,
+    );
+    finish_slot(host, cell, direction, set, deck);
+
+    cell = host.lookup(step(host.coord(cell), direction));
+    host.write_flags(cell, (host.flags(cell) & 0xffff_efff) | forward);
+
+    cell = host.lookup(step(host.coord(anchor), direction.wrapping_sub(4) & 7));
+    let deck = deck_for(host, cell);
+    host.write_anchor(cell, set.then_some(anchor));
+    host.write_flags(
+        cell,
+        ((host.flags(cell) & 0xffff_f8ff) | structural | transition | destroyed) & 0xfffe_e7ff
+            | extra
+            | direction_zero,
+    );
+    finish_slot(host, cell, direction, set, deck);
+    if direction == 6 {
+        cell = host.lookup(step(host.coord(cell), 2));
+        host.write_anchor(cell, set.then_some(anchor));
+        host.write_flags(cell, (host.flags(cell) & 0xfffe_ffff) | extra);
+    }
+}
+
+pub(crate) fn advance_body_at_anchor<H: BridgePublicationHost>(
+    host: &mut H,
+    input: CellCoord,
+    anchor: H::Cell,
+    family: Family,
+) -> bool {
+    let state = host.state(anchor);
+    let (axis, first_direction, second_direction, setter_direction) = if state <= 8 {
+        (Axis::NS, 2, 6, 0)
+    } else {
+        (Axis::EW, 4, 0, 6)
+    };
+    let (first, second, collapse) = match state {
+        0..=5 | 9..=14 => {
+            host.write_state(anchor, if state <= 8 { 6 } else { 15 });
+            (Some(Phase::DamageA), Some(Phase::DamageB), false)
+        }
+        6 | 15 => (Some(Phase::CollapseA), Some(Phase::CollapseB), true),
+        7 | 17 => (Some(Phase::CollapseA), None, true),
+        8 | 16 => (None, Some(Phase::CollapseB), true),
+        _ => return false,
+    };
+    if let Some(phase) = first {
+        host.perpendicular(host.coord(anchor), axis, phase, first_direction, family);
+    }
+    if let Some(phase) = second {
+        host.perpendicular(host.coord(anchor), axis, phase, second_direction, family);
+    }
+    if collapse {
+        set_bridge_direction(host, anchor, setter_direction, false);
+        host.write_state(anchor, 0);
+        host.clear_overlay(anchor);
+        host.rim(input, family);
+        host.zones(host.coord(anchor));
+    }
+    collapse
+}
+
+pub(crate) fn advance_bridgehead<H: BridgePublicationHost>(
+    host: &mut H,
+    input: CellCoord,
+    family: Family,
+) -> bool {
+    let Some((base, middles)) = host.middles(family) else {
+        return false;
+    };
+    let cell = host.lookup(input);
+    let relative = host.tile(cell).wrapping_sub(base).wrapping_add(1);
+    let variant_of = |middle: i32| (0..4).find(|&v| relative == middle.wrapping_add(v));
+    let mut subtile = host.subtile(cell);
+
+    let (axis, variant) = if let Some(variant) = variant_of(middles[0]) {
+        if subtile & 1 != 0 {
+            return false;
+        }
+        (Axis::NS, variant)
+    } else if let Some(variant) = variant_of(middles[1]) {
+        if subtile > 4 {
+            return false;
+        }
+        (Axis::EW, variant)
+    } else {
+        return false;
+    };
+    let middle = middles[usize::from(axis == Axis::EW)];
+
+    let (target, down, up) = match axis {
+        Axis::NS => (4, 0, 4),
+        Axis::EW => (2, 6, 2),
+    };
+    let mut walk = input;
+    for _ in 0..=0x10000 {
+        if subtile == target {
+            break;
+        }
+        walk = step(walk, if subtile >= target { down } else { up });
+        let cell = host.lookup(walk);
+        subtile = host.subtile(cell);
+    }
+    if subtile != target {
+        return false;
+    }
+    let anchor = host.lookup(walk);
+    let (first_direction, second_direction) = match axis {
+        Axis::NS => (2, 6),
+        Axis::EW => (4, 0),
+    };
+    if variant < 3 {
+        host.flood(
+            host.coord(anchor),
+            base.wrapping_add(middle).wrapping_add(2),
+            -1,
+        );
+
+        let ramps = if axis == Axis::EW {
+            Family::High
+        } else {
+            family
+        };
+        host.perpendicular(
+            host.coord(anchor),
+            axis,
+            Phase::DamageA,
+            first_direction,
+            ramps,
+        );
+        host.perpendicular(
+            host.coord(anchor),
+            axis,
+            Phase::DamageB,
+            second_direction,
+            ramps,
+        );
+        return false;
+    }
+
+    let (across, along) = match axis {
+        Axis::NS => ((-1, 0), (0, 1)),
+        Axis::EW => ((0, -1), (1, 0)),
+    };
+    let offset = |coord: CellCoord, (dx, dy): (i16, i16), n: i16| {
+        (
+            coord.0.wrapping_add(dx.wrapping_mul(n)),
+            coord.1.wrapping_add(dy.wrapping_mul(n)),
+        )
+    };
+    let fallout = [-1, 0, 1].map(|n| {
+        let coord = offset(walk, along, n);
+        (coord, host.corrected_deck_at(coord))
+    });
+    for (coord, deck) in fallout {
+        let target = host.lookup(coord);
+        host.fallout(target, deck);
+    }
+    let center = host.coord(anchor);
+    let level = host.level(anchor);
+    host.flood(
+        host.coord(anchor),
+        base.wrapping_add(middle).wrapping_add(3),
+        i32::from(level) - 4,
+    );
+    host.perpendicular(
+        host.coord(anchor),
+        axis,
+        Phase::CollapseA,
+        first_direction,
+        family,
+    );
+    host.perpendicular(
+        host.coord(anchor),
+        axis,
+        Phase::CollapseB,
+        second_direction,
+        family,
+    );
+
+    let (rim_a, rim_b) = match axis {
+        Axis::NS => (6, 2),
+        Axis::EW => (0, 4),
+    };
+    host.rim(step(host.coord(anchor), rim_a), family);
+    host.rim(step(host.coord(anchor), rim_b), family);
+    host.zones(center);
+
+    let mut cells = Vec::with_capacity(10);
+    for line in 0..2 {
+        for n in -2..3 {
+            cells.push(offset(offset(center, across, -line), along, n));
+        }
+    }
+    host.recalc_zones(&cells);
+    family == Family::High
+}

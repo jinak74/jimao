@@ -1,0 +1,771 @@
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub use std::fs::*;
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn is_file(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().is_file()
+}
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn is_dir(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().is_dir()
+}
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn exists(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().exists()
+}
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn try_exists(path: impl AsRef<std::path::Path>) -> std::io::Result<bool> {
+    path.as_ref().try_exists()
+}
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn regular_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::{fs::OpenOptions, io};
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a regular file", path.display()),
+        )
+    };
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(invalid());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+#[cfg(not(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown")))]
+pub fn write_staged<E: From<std::io::Error>>(
+    dir: &std::path::Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&std::path::Path) -> Result<(), E>,
+) -> Result<(), E> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let (stage, mut file) = loop {
+        let id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let stage = dir.join(format!(".map-{}-{id}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)
+        {
+            Ok(file) => break (stage, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = (|| -> Result<(), E> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        publish(&stage)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&stage);
+    }
+    result
+}
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn write_new(path: impl AsRef<std::path::Path>, bytes: &[u8]) -> std::io::Result<()> {
+    let path = path.as_ref();
+    let directory = path.parent().unwrap_or(std::path::Path::new("."));
+    write_staged(directory, bytes, |stage| persist_noclobber(stage, path))
+}
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub fn persist_noclobber(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    let mut file = tempfile::TempPath::try_from_path(source)?;
+    file.disable_cleanup(true);
+    file.persist_noclobber(target).map_err(|error| error.error)
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+pub use memory::*;
+
+#[cfg(any(
+    all(test, feature = "wasm"),
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) mod memory {
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    use crate::util::time::SystemTime;
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    use std::time::SystemTime;
+    use std::{
+        collections::BTreeMap,
+        io,
+        path::{Component, Path, PathBuf},
+        sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    };
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    type PersistenceCallbacks = (fn(&str, &[u8], u64), fn(&str));
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    static PERSISTENCE: OnceLock<PersistenceCallbacks> = OnceLock::new();
+
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    pub fn set_persistence_callbacks(write: fn(&str, &[u8], u64), remove: fn(&str)) {
+        let _ = PERSISTENCE.set((write, remove));
+    }
+    #[derive(Clone)]
+    struct Entry {
+        contents: Contents,
+        modified_ms: u64,
+    }
+    #[derive(Clone)]
+    enum Contents {
+        Bytes(Arc<[u8]>),
+        External(ExternalFile),
+    }
+    impl Contents {
+        fn len(&self) -> u64 {
+            match self {
+                Self::Bytes(bytes) => bytes.len() as u64,
+                Self::External(file) => file.len,
+            }
+        }
+
+        fn into_shared(self) -> io::Result<Arc<[u8]>> {
+            match self {
+                Self::Bytes(bytes) => Ok(bytes),
+                Self::External(file) => file.read_shared(0, external_len(file)?),
+            }
+        }
+
+        fn into_vec(self) -> io::Result<Vec<u8>> {
+            match self {
+                Self::Bytes(bytes) => Ok(bytes.to_vec()),
+                Self::External(file) => file.read_vec(0, external_len(file)?),
+            }
+        }
+    }
+
+    pub type ExternalReader = fn(u32, u64, &mut [u8]) -> io::Result<()>;
+
+    static EXTERNAL_READER: OnceLock<ExternalReader> = OnceLock::new();
+    pub fn set_external_reader(read: ExternalReader) {
+        let _ = EXTERNAL_READER.set(read);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ExternalFile {
+        id: u32,
+        len: u64,
+    }
+    impl ExternalFile {
+
+        pub fn new(id: u32, len: u64) -> Self {
+            Self { id, len }
+        }
+        pub fn len(&self) -> u64 {
+            self.len
+        }
+
+        pub fn read_at(&self, offset: u64, into: &mut [u8]) -> io::Result<()> {
+            offset
+                .checked_add(into.len() as u64)
+                .filter(|&end| end <= self.len)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "read past the end of the file",
+                    )
+                })?;
+            if into.is_empty() {
+                return Ok(());
+            }
+            let read = EXTERNAL_READER
+                .get()
+                .ok_or_else(|| io::Error::other("no reader for external files"))?;
+            read(self.id, offset, into)
+        }
+
+        pub fn read_vec(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+            let mut bytes = vec![0; len];
+            self.read_at(offset, &mut bytes)?;
+            Ok(bytes)
+        }
+
+        pub fn read_shared(&self, offset: u64, len: usize) -> io::Result<Arc<[u8]>> {
+            if !room_for_shared(len) {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "no memory for the file",
+                ));
+            }
+
+            let mut bytes = unsafe { Arc::<[u8]>::new_zeroed_slice(len).assume_init() };
+            let into = Arc::get_mut(&mut bytes)
+                .ok_or_else(|| io::Error::other("a new allocation is shared"))?;
+            self.read_at(offset, into)?;
+            Ok(bytes)
+        }
+    }
+
+    const ARC_SLACK: usize = 64;
+
+    pub fn room_for_shared(len: usize) -> bool {
+        len.checked_add(ARC_SLACK)
+            .is_some_and(|bytes| Vec::<u8>::new().try_reserve_exact(bytes).is_ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) mod fake {
+        use super::{ExternalFile, io, set_external_reader};
+        use std::sync::{Mutex, PoisonError};
+        struct Fake {
+            bytes: Vec<u8>,
+            read: usize,
+            broken: bool,
+        }
+        static FAKES: Mutex<Vec<Fake>> = Mutex::new(Vec::new());
+        fn read(id: u32, offset: u64, into: &mut [u8]) -> io::Result<()> {
+            let mut fakes = FAKES.lock().unwrap_or_else(PoisonError::into_inner);
+            let fake = fakes
+                .get_mut(id as usize)
+                .ok_or_else(|| io::Error::other("no such fake"))?;
+            if fake.broken {
+                return Err(io::Error::other("the fake is broken"));
+            }
+            let start = offset as usize;
+            let bytes = fake
+                .bytes
+                .get(start..start + into.len())
+                .ok_or_else(|| io::Error::other("read past the fake"))?;
+            into.copy_from_slice(bytes);
+            fake.read += into.len();
+            Ok(())
+        }
+
+        pub(crate) fn file(bytes: Vec<u8>) -> ExternalFile {
+            set_external_reader(read);
+            let mut fakes = FAKES.lock().unwrap_or_else(PoisonError::into_inner);
+            let len = bytes.len() as u64;
+            fakes.push(Fake {
+                bytes,
+                read: 0,
+                broken: false,
+            });
+            ExternalFile::new(fakes.len() as u32 - 1, len)
+        }
+
+        pub(crate) fn bytes_read(file: ExternalFile) -> usize {
+            FAKES.lock().unwrap_or_else(PoisonError::into_inner)[file.id as usize].read
+        }
+
+        pub(crate) fn break_file(file: ExternalFile) {
+            FAKES.lock().unwrap_or_else(PoisonError::into_inner)[file.id as usize].broken = true;
+        }
+    }
+
+    pub fn mount_external(mounted: impl IntoIterator<Item = (PathBuf, ExternalFile)>) {
+        forget_external();
+        let mut store = files();
+        for (path, file) in mounted {
+            store.insert(
+                key(&path),
+                Entry {
+                    contents: Contents::External(file),
+                    modified_ms: 0,
+                },
+            );
+        }
+    }
+
+    pub fn forget_external() {
+        files().retain(|_, entry| !matches!(entry.contents, Contents::External(_)));
+    }
+
+    pub fn external_file(path: impl AsRef<Path>) -> Option<ExternalFile> {
+        match files().get(&key(path.as_ref()))?.contents {
+            Contents::External(file) => Some(file),
+            Contents::Bytes(_) => None,
+        }
+    }
+
+    fn contents(path: &Path) -> io::Result<Contents> {
+        files()
+            .get(&key(path))
+            .map(|entry| entry.contents.clone())
+            .ok_or_else(missing)
+    }
+
+    pub fn read_range(path: impl AsRef<Path>, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let contents = contents(path.as_ref())?;
+        let available = contents.len().saturating_sub(offset);
+        let len = len.min(usize::try_from(available).unwrap_or(usize::MAX));
+        match contents {
+            Contents::Bytes(bytes) => {
+                let start = offset.min(bytes.len() as u64) as usize;
+                Ok(bytes[start..start + len].to_vec())
+            }
+            Contents::External(file) => file.read_vec(offset, len),
+        }
+    }
+
+    static FILES: OnceLock<Mutex<BTreeMap<PathBuf, Entry>>> = OnceLock::new();
+
+    fn files() -> MutexGuard<'static, BTreeMap<PathBuf, Entry>> {
+        FILES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+    fn key(path: &Path) -> PathBuf {
+        let mut result = PathBuf::from("/");
+        for component in path.components() {
+            match component {
+                Component::Normal(part) => result.push(part),
+                Component::ParentDir => {
+                    result.pop();
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    static DIRECTORIES: OnceLock<Mutex<std::collections::BTreeSet<PathBuf>>> = OnceLock::new();
+
+    fn directories() -> MutexGuard<'static, std::collections::BTreeSet<PathBuf>> {
+        DIRECTORIES
+            .get_or_init(|| Mutex::new([PathBuf::from("/")].into()))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn is_file(path: impl AsRef<Path>) -> bool {
+        metadata(path).is_ok_and(|m| m.is_file())
+    }
+    pub fn is_dir(path: impl AsRef<Path>) -> bool {
+        metadata(path).is_ok_and(|m| m.is_dir())
+    }
+    pub fn exists(path: impl AsRef<Path>) -> bool {
+        metadata(path).is_ok()
+    }
+    pub fn try_exists(path: impl AsRef<Path>) -> io::Result<bool> {
+        match metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        let path = key(path.as_ref());
+        metadata(&path)?;
+        Ok(path)
+    }
+    fn missing() -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, "file was not imported")
+    }
+
+    pub fn import_file(path: impl AsRef<Path>, bytes: Vec<u8>) {
+        restore_file(path, bytes, 0);
+    }
+    pub fn restore_file(path: impl AsRef<Path>, bytes: Vec<u8>, modified_ms: u64) {
+        files().insert(
+            key(path.as_ref()),
+            Entry {
+                contents: Contents::Bytes(bytes.into()),
+                modified_ms,
+            },
+        );
+    }
+
+    pub fn import_shared(path: impl AsRef<Path>, bytes: Arc<[u8]>) {
+        files().insert(
+            key(path.as_ref()),
+            Entry {
+                contents: Contents::Bytes(bytes),
+                modified_ms: 0,
+            },
+        );
+    }
+
+    pub fn forget_tree(path: impl AsRef<Path>) -> usize {
+        let path = key(path.as_ref());
+        let mut files = files();
+        let before = files.len();
+        files.retain(|file, _| !file.starts_with(&path));
+        directories().retain(|dir| !dir.starts_with(&path) || dir == Path::new("/"));
+        before - files.len()
+    }
+
+    pub fn read_shared(path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
+        contents(path.as_ref())?.into_shared()
+    }
+    pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+        contents(path.as_ref())?.into_vec()
+    }
+
+    pub fn read_shared_admitted<E: From<io::Error>>(
+        path: impl AsRef<Path>,
+        admit: impl FnOnce(u64) -> Result<(), E>,
+    ) -> Result<Arc<[u8]>, E> {
+        let contents = contents(path.as_ref())?;
+        admit(contents.len())?;
+        Ok(contents.into_shared()?)
+    }
+
+    pub fn read_admitted<E: From<io::Error>>(
+        path: impl AsRef<Path>,
+        admit: impl FnOnce(u64) -> Result<(), E>,
+    ) -> Result<Vec<u8>, E> {
+        let contents = contents(path.as_ref())?;
+        admit(contents.len())?;
+        Ok(contents.into_vec()?)
+    }
+    fn external_len(file: ExternalFile) -> io::Result<usize> {
+        usize::try_from(file.len)
+            .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, "file exceeds memory"))
+    }
+    pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+        String::from_utf8(read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+    pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+        put(path.as_ref(), bytes.as_ref(), false)
+    }
+    pub fn write_new(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+        put(path.as_ref(), bytes.as_ref(), true)
+    }
+    fn put(path: &Path, bytes: &[u8], exclusive: bool) -> io::Result<()> {
+        let path = key(path);
+        if is_dir(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "path is a directory",
+            ));
+        }
+        if !path.parent().is_some_and(is_dir) {
+            return Err(missing());
+        }
+        let modified_ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        {
+            let mut files = files();
+            if exclusive && files.contains_key(&path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "file already exists",
+                ));
+            }
+            files.insert(
+                path.clone(),
+                Entry {
+                    contents: Contents::Bytes(bytes.into()),
+                    modified_ms,
+                },
+            );
+        }
+        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        if let Some((write, _)) = PERSISTENCE.get() {
+            write(&path.to_string_lossy(), bytes, modified_ms);
+        }
+        Ok(())
+    }
+    pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+        let path = key(path.as_ref());
+        if path.ancestors().any(|p| files().contains_key(p)) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "path is a file",
+            ));
+        }
+        directories().extend(path.ancestors().map(Path::to_path_buf));
+        Ok(())
+    }
+    pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
+        let path = key(path.as_ref());
+        files().remove(&path).ok_or_else(missing)?;
+        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        if let Some((_, remove)) = PERSISTENCE.get() {
+            remove(&path.to_string_lossy());
+        }
+        Ok(())
+    }
+    pub struct Metadata {
+        file: bool,
+        len: u64,
+        modified_ms: u64,
+    }
+    impl Metadata {
+        pub fn is_file(&self) -> bool {
+            self.file
+        }
+        pub fn is_dir(&self) -> bool {
+            !self.file
+        }
+        pub fn len(&self) -> u64 {
+            self.len
+        }
+        pub fn modified(&self) -> io::Result<SystemTime> {
+            Ok(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(self.modified_ms))
+        }
+    }
+    pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
+        let path = key(path.as_ref());
+        let files = files();
+        if let Some(entry) = files.get(&path) {
+            return Ok(Metadata {
+                file: true,
+                len: entry.contents.len(),
+                modified_ms: entry.modified_ms,
+            });
+        }
+        if directories().contains(&path) || files.keys().any(|p| p.starts_with(&path)) {
+            return Ok(Metadata {
+                file: false,
+                len: 0,
+                modified_ms: 0,
+            });
+        }
+        Err(missing())
+    }
+    pub struct DirEntry {
+        path: PathBuf,
+    }
+    impl DirEntry {
+        pub fn path(&self) -> PathBuf {
+            self.path.clone()
+        }
+        pub fn file_name(&self) -> std::ffi::OsString {
+            self.path.file_name().unwrap().to_os_string()
+        }
+        pub fn metadata(&self) -> io::Result<Metadata> {
+            metadata(&self.path)
+        }
+        pub fn file_type(&self) -> io::Result<Metadata> {
+            self.metadata()
+        }
+    }
+    pub type ReadDir = std::vec::IntoIter<io::Result<DirEntry>>;
+    pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
+        let path = key(path.as_ref());
+        if !metadata(&path)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "not a directory",
+            ));
+        }
+        let mut entries: std::collections::BTreeSet<_> = files()
+            .keys()
+            .filter_map(|p| {
+                let relative = p.strip_prefix(&path).ok()?;
+                Some(path.join(relative.components().next()?.as_os_str()))
+            })
+            .collect();
+        entries.extend(directories().iter().filter_map(|p| {
+            let relative = p.strip_prefix(&path).ok()?;
+            Some(path.join(relative.components().next()?.as_os_str()))
+        }));
+        Ok(entries
+            .into_iter()
+            .map(|path| Ok(DirEntry { path }))
+            .collect::<Vec<_>>()
+            .into_iter())
+    }
+}
+
+#[cfg(all(test, tests_util, feature = "wasm"))]
+mod tests {
+    use super::memory;
+
+    #[test]
+    fn imported_files_preserve_nested_directory_layout_and_shared_bytes() {
+        let root = "/web-fs-layout-test";
+        memory::import_file(format!("{root}/RA2MD.MIX"), vec![1, 2, 3]);
+        memory::import_file(format!("{root}/Taunts/TAUAM01.WAV"), vec![4]);
+        let entries: Vec<_> = memory::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].file_name(), "RA2MD.MIX");
+        assert!(entries[0].metadata().unwrap().is_file());
+        assert_eq!(entries[1].file_name(), "Taunts");
+        assert!(entries[1].metadata().unwrap().is_dir());
+        assert_eq!(
+            memory::read(format!("{root}/Taunts/TAUAM01.WAV")).unwrap(),
+            [4]
+        );
+        let first = memory::read_shared(format!("{root}/RA2MD.MIX")).unwrap();
+        let second = memory::read_shared(format!("{root}/RA2MD.MIX")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(
+            memory::canonicalize(format!("{root}/Taunts/../RA2MD.MIX")).unwrap(),
+            std::path::PathBuf::from(format!("{root}/RA2MD.MIX"))
+        );
+        assert!(memory::canonicalize(format!("{root}/missing.map")).is_err());
+    }
+
+    #[test]
+    fn a_tree_of_imports_goes_whole_and_shared_imports_keep_their_bytes() {
+        let root = "/web-fs-forget-test";
+        let shared: std::sync::Arc<[u8]> = vec![9, 8, 7].into();
+        memory::import_shared(format!("{root}/a/RULESMD.INI"), shared.clone());
+        memory::import_file(format!("{root}/a/art/x.shp"), vec![1]);
+        memory::import_file(format!("{root}/b/keep.ini"), vec![2]);
+        let read = memory::read_shared(format!("{root}/a/RULESMD.INI")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&read, &shared));
+        assert_eq!(memory::forget_tree(format!("{root}/a")), 2);
+        assert!(!memory::exists(format!("{root}/a")));
+        assert!(memory::is_file(format!("{root}/b/keep.ini")));
+        assert_eq!(memory::forget_tree(format!("{root}/a")), 0);
+    }
+
+    #[test]
+    fn missing_import_and_invalid_utf8_report_file_errors() {
+        let empty = "/web-fs-errors-test/empty/nested";
+        assert_eq!(
+            memory::write(format!("{empty}/file"), b"x")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        memory::create_dir_all(empty).unwrap();
+        assert!(memory::is_dir(empty));
+        assert_eq!(memory::read_dir(empty).unwrap().count(), 0);
+        memory::write_new(format!("{empty}/file"), b"x").unwrap();
+        assert_eq!(memory::read(format!("{empty}/file")).unwrap(), b"x");
+        assert_eq!(
+            memory::write(empty, b"x").unwrap_err().kind(),
+            std::io::ErrorKind::IsADirectory
+        );
+        assert_eq!(
+            memory::read("/web-fs-errors-test/missing")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        memory::import_file("/web-fs-errors-test/invalid.ini", vec![255]);
+        assert_eq!(
+            memory::read_to_string("/web-fs-errors-test/invalid.ini")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+    #[test]
+    fn external_files_list_like_imports_and_read_in_ranges() {
+        let root = "/web-fs-external-test";
+        let archive: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let file = memory::fake::file(archive.clone());
+        let sound = memory::fake::file(vec![7, 8, 9]);
+        memory::import_file(format!("{root}/kept.ini"), vec![1]);
+        memory::mount_external([
+            (format!("{root}/RA2MD.MIX").into(), file),
+            (format!("{root}/Taunts/TAUAM01.WAV").into(), sound),
+        ]);
+        let entries: Vec<_> = memory::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["RA2MD.MIX", "Taunts", "kept.ini"]);
+        let metadata = memory::metadata(format!("{root}/RA2MD.MIX")).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.len(), archive.len() as u64);
+        assert_eq!(memory::fake::bytes_read(file), 0);
+        assert_eq!(
+            memory::external_file(format!("{root}/RA2MD.MIX")),
+            Some(file)
+        );
+        assert_eq!(memory::external_file(format!("{root}/kept.ini")), None);
+        assert_eq!(
+            memory::read_range(format!("{root}/RA2MD.MIX"), 3, 4).unwrap(),
+            archive[3..7]
+        );
+
+        let end = archive.len() as u64;
+        assert_eq!(
+            memory::read_range(format!("{root}/RA2MD.MIX"), end - 2, 9).unwrap(),
+            archive[archive.len() - 2..]
+        );
+        assert!(
+            memory::read_range(format!("{root}/kept.ini"), 5, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            memory::read(format!("{root}/Taunts/TAUAM01.WAV")).unwrap(),
+            [7, 8, 9]
+        );
+        assert_eq!(
+            &memory::read_shared(format!("{root}/Taunts/TAUAM01.WAV")).unwrap()[..],
+            [7, 8, 9]
+        );
+
+        memory::fake::break_file(sound);
+        assert!(memory::read(format!("{root}/Taunts/TAUAM01.WAV")).is_err());
+
+        memory::mount_external([]);
+        assert!(!memory::exists(format!("{root}/RA2MD.MIX")));
+        assert!(!memory::exists(format!("{root}/Taunts")));
+        assert!(memory::is_file(format!("{root}/kept.ini")));
+    }
+
+    #[test]
+    fn new_save_collision_preserves_bytes_and_restored_modification_time() {
+        let path = "/web-save-regression/slot.sav";
+        memory::restore_file(path, b"old".to_vec(), 1234);
+        assert_eq!(
+            memory::write_new(path, b"new").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(memory::read(path).unwrap(), b"old");
+        assert_eq!(
+            memory::metadata(path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+            1234
+        );
+        memory::write(path, b"replacement").unwrap();
+        assert_eq!(memory::read(path).unwrap(), b"replacement");
+        assert!(
+            memory::metadata(path).unwrap().modified().unwrap() > std::time::SystemTime::UNIX_EPOCH
+        );
+        memory::remove_file(path).unwrap();
+        assert!(memory::read(path).is_err());
+    }
+}

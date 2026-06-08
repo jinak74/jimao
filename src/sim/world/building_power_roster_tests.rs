@@ -1,0 +1,163 @@
+use super::{FrameEffects, PlacementEvidence, Simulation};
+use crate::rules::ruleset::RuleSet;
+use crate::sim::combat::{EntityDamageEvent, RAD_NO_ATTACKER, ReceiverCallFlags};
+use crate::sim::world::sim_construction::intern_rule_type_ids;
+use crate::sim::world::sim_construction::resolve_type_handles;
+
+fn hit(sim: &mut Simulation, rules: &RuleSet, target: u64) {
+    let ap = sim.interner.intern("AP");
+    sim.commit_direct_damage_receiver(
+        rules,
+        None,
+        EntityDamageEvent::direct_receiver(
+            target,
+            rules.weapon("105mm").unwrap().damage,
+            0,
+            RAD_NO_ATTACKER,
+            None,
+            ap,
+            ReceiverCallFlags {
+                ignore_defenses: false,
+                arg6: false,
+            },
+        ),
+        &mut FrameEffects::default(),
+    );
+}
+
+fn sample(sim: &mut Simulation, id: u64) {
+    Simulation::sample_building_health_for_house_update(
+        &mut sim.substrate,
+        &sim.houses,
+        &mut sim.power_states,
+        id,
+    );
+}
+
+#[test]
+fn retail_destroyed_shipyard_leaves_power_before_its_marked_body_retires() {
+
+    let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules_for_map("XMP26S6.MAP")
+    else {
+        return;
+    };
+    let mut rules = retail.rules;
+    let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
+        return;
+    };
+    let mut roots = crate::rules::effect_asset_catalog::tolerant_anim_class_roots(&rules);
+    roots.extend(
+        rules
+            .general
+            .damage_fire_types
+            .iter()
+            .map(|anim| anim.name.clone()),
+    );
+    rules.bind_anim_class_assets(&roots, &assets, "TEM", "TEMPERATE");
+    rules.bind_effect_assets(&assets, "TEM", "TEMPERATE");
+    let mut sim = crate::sim::arena_fixture::rival_arena_with_size(&rules, 0x508c30, 40);
+
+    sim.session
+        .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Skirmish);
+    crate::sim::arena_fixture::flood(
+        &mut sim,
+        &rules,
+        40,
+        (7..30).flat_map(|y| (7..30).map(move |x| (x, y))),
+    );
+    intern_rule_type_ids(&mut sim.interner, &rules);
+    resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
+    let mut yards = Vec::new();
+    for (x, y) in [(8, 8), (20, 20)] {
+        let id = sim
+            .construct_object_limbo_at_height(
+                "GAYARD",
+                "Americans",
+                x,
+                y,
+                0,
+                0,
+                &rules,
+                &mut FrameEffects::default(),
+            )
+            .unwrap();
+        assert!(
+            sim.reveal_constructed_object_at_height(
+                id,
+                x,
+                y,
+                0,
+                0,
+                PlacementEvidence::EvaluateMark,
+                &rules,
+                &mut FrameEffects::default(),
+            )
+            .is_some()
+        );
+        yards.push(id);
+    }
+    let (yard, peer) = (yards[0], yards[1]);
+    let plant = sim
+        .spawn_object("GAPOWR", "Americans", 3, 3, 0, &rules)
+        .unwrap();
+
+    for _ in 0..32 {
+        if sim.entities().get(plant).unwrap().health.current() <= 150 {
+            break;
+        }
+        hit(&mut sim, &rules, plant);
+    }
+    for id in [yard, peer, plant] {
+        sample(&mut sim, id);
+    }
+    let owner = sim.entities().get(yard).unwrap().owner();
+    sim.assess_house_derived_state(owner, &rules, &mut FrameEffects::default());
+    let output = sim.power_states[&owner].total_output();
+    assert!(
+        (25..50).contains(&output),
+        "the damaged plant supports one yard: {output}"
+    );
+    assert_eq!(sim.power_states[&owner].total_drain(), 50);
+    assert!(sim.power_states[&owner].low_power());
+    assert!(!sim.power_states[&owner].power_recheck_for_test());
+
+    for _ in 0..40 {
+        if sim.entities().get(yard).unwrap().health.current() == 0 {
+            break;
+        }
+        hit(&mut sim, &rules, yard);
+    }
+    let retained = sim.entities().get(yard).unwrap();
+    assert_eq!(retained.health.current(), 0);
+    assert!(retained.lifecycle.object_alive() && retained.lifecycle.cell_marked());
+    assert!(!retained.lifecycle.in_limbo() && !retained.death.is_dying());
+    assert!(
+        !sim.houses[&owner]
+            .base_projection()
+            .buildings()
+            .contains(&yard)
+    );
+    assert!(
+        sim.houses[&owner]
+            .base_projection()
+            .buildings()
+            .contains(&peer)
+    );
+
+    hit(&mut sim, &rules, peer);
+    sample(&mut sim, peer);
+    assert!(sim.power_states[&owner].power_recheck_for_test());
+    sim.assess_house_derived_state(owner, &rules, &mut FrameEffects::default());
+    assert_eq!(sim.power_states[&owner].total_output(), output);
+    assert_eq!(sim.power_states[&owner].total_drain(), 25);
+    assert!(!sim.power_states[&owner].low_power());
+
+    sim.object_ai_visit_one_with_effects(yard, &rules, &mut super::ObjectAiCtx::default());
+    assert!(
+        sim.entities()
+            .get(yard)
+            .is_none_or(|entity| entity.lifecycle.in_limbo())
+    );
+    sim.assess_house_derived_state(owner, &rules, &mut FrameEffects::default());
+    assert_eq!(sim.power_states[&owner].total_drain(), 25);
+}

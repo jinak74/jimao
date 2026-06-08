@@ -1,0 +1,66 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+def crateManifest = file('../../Cargo.toml')
+def gameVersion = (crateManifest.text =~ /(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$/)[0][1]
+def outputDirectory = providers.gradleProperty('jimaoBuildDir')
+if (outputDirectory.present) {
+    layout.buildDirectory.set(file(outputDirectory.get()))
+}
+def generatedIcon = layout.buildDirectory.dir('generated/jimao-icon')
+def nativeLibraries = providers.gradleProperty('jimaoNativeDir')
+
+android {
+    namespace 'org.jimao.game'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'org.jimao.game'
+        minSdk 28
+        targetSdk 35
+        // Android's upgrade counter is independent of the public release number.
+        versionCode 4005
+        versionName "v${gameVersion}"
+
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    sourceSets {
+        main {
+            res.srcDir generatedIcon
+            if (nativeLibraries.present) {
+                jniLibs.srcDir file(nativeLibraries.get())
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+tasks.register('syncJimaoIcon', Sync) {
+    from('../../src/app/jimao-icon.png') { rename { 'ic_jimao.png' } }
+    into generatedIcon.map { it.dir('drawable-nodpi') }
+}
+
+tasks.named('preBuild') {
+    dependsOn 'syncJimaoIcon'
+}
+
+dependencies {
+    // Keep the Java library in step with the native glue shipped by android-activity 0.6.0.
+    implementation 'androidx.games:games-activity:2.0.2'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+}

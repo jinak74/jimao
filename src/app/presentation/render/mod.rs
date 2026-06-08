@@ -1,0 +1,1446 @@
+use crate::app::diagnostics::performance_overlay::PerformanceOverlay;
+use crate::app::diagnostics::state::DiagnosticsState;
+use crate::app::match_runtime::state::MatchState;
+use crate::app::persistence::PersistenceState;
+use crate::app::presentation::state::MatchPresentationState;
+
+#[cfg(all(test, tests_app_presentation_render))]
+mod anim_translucency_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod bridge_shadow_gpu_tests;
+mod build_instances;
+#[cfg(all(test, tests_app_presentation_render))]
+mod building_bracket_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod building_shadow_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod building_slot_native_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod building_viewport_bounds_tests;
+mod draw_passes;
+#[cfg(all(test, tests_app_presentation_render))]
+mod magnetic_wave_gpu_tests;
+mod object_extras;
+#[cfg(all(test, tests_app_presentation_render))]
+mod parachute_native_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod parachute_owner_color_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod placement_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod status_gpu_tests;
+#[cfg(all(test, tests_app_presentation_render))]
+mod target_laser_gpu_tests;
+pub(crate) use draw_passes::draw_software_cursor;
+#[cfg(test)]
+pub(crate) use draw_passes::{draw_bridge_shadows, draw_pooled_cell_bodies};
+pub(crate) mod draw_plan_lowering;
+mod merge_passes;
+pub(crate) mod minimap_transaction;
+mod object_stages;
+#[cfg(all(test, tests_app_presentation_render))]
+mod object_stages_gpu_tests;
+pub(crate) mod terrain_picture;
+
+use crate::app::renderer_state::RendererState;
+use crate::app::state::PlatformState;
+use crate::ui::game_screen::GameScreen;
+use crate::util::time::{Duration, Instant};
+use anyhow::Result;
+
+pub(crate) use crate::app::types::*;
+
+use crate::app::AppState;
+use crate::app::input::commands::preferred_local_owner_name;
+use crate::ui::sidebar::SidebarView;
+
+pub(crate) use build_instances::tactical_world_view;
+#[cfg(test)]
+pub(crate) use build_instances::tactical_world_viewport;
+use build_instances::{DebugInstances, SidebarInstances, UiInstances, WorldInstances};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GameRenderInstanceCounts {
+    pub minimap: usize,
+    pub viewport_rect: usize,
+    pub radar_animation: usize,
+    pub sidebar_text: usize,
+}
+
+impl GameRenderInstanceCounts {
+    fn from_lengths(
+        minimap: usize,
+        viewport_rect: usize,
+        radar_animation: usize,
+        sidebar_text: usize,
+    ) -> Self {
+        Self {
+            minimap,
+            viewport_rect,
+            radar_animation,
+            sidebar_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RenderPhases {
+
+    pub snapshot: Duration,
+
+    pub terrain: Duration,
+
+    pub objects: Duration,
+
+    pub world: Duration,
+
+    pub debug: Duration,
+
+    pub shroud: Duration,
+
+    pub ui: Duration,
+
+    pub sidebar: Duration,
+
+    pub upload: Duration,
+
+    pub lights: Duration,
+
+    pub effects: Duration,
+
+    pub draw_calls: Duration,
+
+    pub handoff: Duration,
+
+    pub other: Duration,
+}
+
+impl RenderPhases {
+    pub(crate) const COUNT: usize = 14;
+
+    pub(crate) fn spans(&self) -> [Duration; Self::COUNT] {
+        [
+            self.snapshot,
+            self.terrain,
+            self.objects,
+            self.world,
+            self.debug,
+            self.shroud,
+            self.ui,
+            self.sidebar,
+            self.upload,
+            self.lights,
+            self.effects,
+            self.draw_calls,
+            self.handoff,
+            self.other,
+        ]
+    }
+}
+
+pub(crate) struct GameRenderOutput {
+
+    sidebar_view_revision: Option<u64>,
+    pub rendered_verdict: Option<crate::sim::house_state::HouseOutcomeKind>,
+    pub instance_counts: GameRenderInstanceCounts,
+    pub times: GameRenderTimes,
+    pub particle_draws: Option<Vec<crate::app::presentation::instances::ParticleDrawObservation>>,
+
+    pub phases: Option<RenderPhases>,
+
+    pub software_cursor: Option<crate::app::presentation::ui_overlays::SoftwareCursorDraw>,
+}
+
+impl GameRenderOutput {
+
+    pub(crate) fn drawn_sidebar_view<'s>(
+        &self,
+        presentation: &'s MatchPresentationState,
+    ) -> Option<&'s SidebarView> {
+        let projection = &presentation.sidebar_projection;
+        projection.view_at(self.sidebar_view_revision?)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GameRenderTimes {
+    pub radar_ms: u64,
+    pub tooltip_ms: u64,
+    pub message_ms: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct FramePassLog {
+    frames: u64,
+    max_passes: usize,
+
+    slowest_gpu_ms: f32,
+    last_logged: Option<Instant>,
+}
+
+impl FramePassLog {
+    const FIRST_FRAMES: u64 = 3;
+
+    const PROBE_FRAMES: u64 = 450;
+    const SUMMARY_EVERY: Duration = Duration::from_secs(60);
+
+    pub(crate) fn note(
+        &mut self,
+        gpu: &crate::render::gpu::GpuContext,
+        overlay: &mut crate::app::diagnostics::performance_overlay::PerformanceOverlay,
+        passes: usize,
+        submissions: usize,
+        recording: Option<Duration>,
+    ) {
+        self.frames += 1;
+        let probing = gpu.shared_memory_graphics() && self.frames <= Self::PROBE_FRAMES;
+        overlay.set_startup_probe(probing);
+
+        let gpu_ms = (probing && !overlay.is_visible())
+            .then(|| gpu.timer.take_frame_ms())
+            .flatten();
+        let slower = gpu_ms.is_some_and(|ms| ms > self.slowest_gpu_ms);
+        let now = Instant::now();
+        let since = self.last_logged.map(|last| now.duration_since(last));
+        let rested = since.is_none_or(|since| since >= Duration::from_secs(1));
+        let first = self.frames <= Self::FIRST_FRAMES;
+        let grew = (passes > self.max_passes || slower) && rested;
+        let due = since.is_some_and(|since| since >= Self::SUMMARY_EVERY);
+        if let Some(ms) = gpu_ms {
+            self.slowest_gpu_ms = self.slowest_gpu_ms.max(ms);
+        }
+        if !(first || grew || due) {
+            return;
+        }
+        self.max_passes = self.max_passes.max(passes);
+        self.last_logged = Some(now);
+        let recorded = recording.map_or(String::new(), |recording| {
+            format!(", recorded in {:.1} ms", recording.as_secs_f64() * 1e3)
+        });
+        let timed = gpu_ms.map_or(String::new(), |ms| {
+            format!(", GPU {ms:.0} ms (slowest {:.0})", self.slowest_gpu_ms)
+        });
+        log::info!(
+            "Frame {}: {passes} render passes in {} submissions (most so far {}){recorded}{timed}",
+            self.frames,
+            submissions + 1,
+            self.max_passes
+        );
+    }
+}
+
+#[cfg(feature = "perf")]
+pub(crate) const RENDER_PHASE_KEYS: [&str; RenderPhases::COUNT] = [
+    "snapshot",
+    "terrain",
+    "objects",
+    "world",
+    "debug",
+    "shroud",
+    "ui",
+    "sidebar",
+    "upload",
+    "lights",
+    "effects",
+    "draw_calls",
+    "handoff",
+    "other",
+];
+
+#[cfg_attr(not(feature = "telemetry-dashboard"), allow(unused_variables))]
+fn render_phases_wanted(performance_overlay: &PerformanceOverlay, diag: &DiagnosticsState) -> bool {
+    if cfg!(feature = "perf") {
+        return true;
+    }
+    #[cfg(feature = "telemetry-dashboard")]
+    if diag.telemetry_observer.active() {
+        return true;
+    }
+    performance_overlay.is_visible()
+}
+
+pub(crate) fn render_game(
+    state: &mut AppState,
+    encoder: &mut wgpu::CommandEncoder,
+    times: GameRenderTimes,
+    cadence: crate::app::presentation::tactical_composite::CompositeCadence,
+) -> Result<GameRenderOutput> {
+
+    let render_started =
+        render_phases_wanted(&state.renderer.performance_overlay, &state.diag).then(Instant::now);
+    let (sw, sh) = (
+        state.renderer.render_width(&state.frontend.screen) as f32,
+        state.renderer.render_height(&state.frontend.screen) as f32,
+    );
+
+    state.match_state.sim_runtime.ensure_frame();
+
+    crate::app::presentation::sidebar_render::ensure_current_sidebar_chrome(
+        &state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+    );
+    let after_snapshot = render_started.map(|_| Instant::now());
+
+    let hd_art_on = crate::app::state::hd_art_on(&state.persistence).0;
+
+    let zooms_in = state.match_state.input.zoom_level
+        * state.renderer.frame_scale(&state.frontend.screen)
+        > 1.0;
+    state.renderer.hd_voxels_seen |= zooms_in;
+    crate::render::vxl_raster::set_hd_voxels(state.renderer.hd_voxels_seen);
+    crate::render::hd_art::set_active(hd_art_on);
+    if let Some(zoom) = crate::render::hd_switch::capture_zoom() {
+        state.match_state.input.zoom_level = zoom;
+        state.match_state.input.zoom_target = zoom;
+    } else if std::mem::take(&mut state.renderer.hd_art_zoom_pending)
+        && hd_art_on
+        && state.persistence.options_profile.mouse_wheel_zoom
+        && state.match_state.input.zoom_target < crate::render::hd_switch::EASE_BELOW
+    {
+
+        crate::app::input::camera::ease_zoom_to_centre(
+            &state.platform,
+            &state.renderer,
+            &state.frontend.screen,
+            &mut state.match_state,
+            &state.persistence,
+            crate::render::hd_switch::DEFAULT_ZOOM,
+        );
+    }
+
+    let zooms_in = state.match_state.input.zoom_level
+        * state.renderer.frame_scale(&state.frontend.screen)
+        > 1.0;
+    crate::render::vxl_raster::set_hd_poses(zooms_in);
+    crate::app::input::camera::clamp_camera_to_playable_area(
+        &state.platform,
+        &state.renderer,
+        &mut state.match_state,
+        &state.persistence,
+        sw,
+        sh,
+    );
+
+    let frame_scale = state.renderer.frame_scale(&state.frontend.screen);
+    let (target_width, target_height) = state.renderer.composition_size(&state.frontend.screen);
+    state.renderer.batch_renderer.update_match_camera(
+        &state.renderer.gpu.queue,
+        [target_width as f32, target_height as f32],
+        [
+            state.match_state.input.camera_x,
+            state.match_state.input.camera_y,
+        ],
+        state.match_state.input.zoom_level * frame_scale,
+        frame_scale,
+        crate::app::presentation::instances::depth_axis(&state.match_state.match_presentation),
+    );
+    update_native_z_origin(
+        &state.platform,
+        &mut state.renderer,
+        &state.frontend.screen,
+        &state.match_state,
+        &state.persistence,
+    );
+
+    let local_owner = preferred_local_owner_name(&state.match_state);
+    let translucent_fog = state.platform.translucent_fog_enabled();
+    let sandbox = state.match_state.sandbox_full_visibility;
+
+    let z = state.match_state.input.zoom_level;
+    let vsw = sw / z;
+    let vsh = sh / z;
+
+    let world_camera = state.renderer.batch_renderer.camera_uniform();
+
+    let phase1_started = render_started.map(|_| Instant::now());
+
+    let cursor_targets = crate::app::input::cursor::CursorTargets::read(
+        &state.platform,
+        &state.frontend,
+        &state.match_state,
+    );
+
+    let selected_building = state.match_state.sim_runtime.frame().is_some_and(|frame| {
+        let selected_structure = |entity: &crate::app::presentation::frame::ObjectRecord| {
+            entity.category() == crate::map::entities::EntityCategory::Structure
+                && entity.selection.is_selected()
+        };
+        let found = cursor_targets
+            .selected
+            .iter()
+            .any(|&id| frame.object(id).is_some_and(selected_structure));
+
+        debug_assert!(
+            state.match_state.input.selection_order_pending
+                || found == frame.objects().any(selected_structure),
+            "a selected building is missing from the selection"
+        );
+        found
+    });
+
+    let surface_palette = (selected_building
+        || !state
+            .match_state
+            .match_presentation
+            .electric_bolts
+            .is_empty())
+    .then(|| {
+        state
+            .match_state
+            .match_presentation
+            .surface_palette(state.process_assets.manager())
+            .expect("ready tactical assets include PALETTE.PAL")
+    });
+    let bolt_palette =
+        surface_palette.map(crate::render::electric_bolt::ElectricBoltPalette::from_palette);
+    let bracket_palette = surface_palette.map(|palette| {
+        [15_u8, 12].map(|index| {
+            let color = palette.color(index);
+            crate::render::palette_light::PaletteLight::plain(53, 1000).rgb565(
+                [color.r, color.g, color.b],
+                index,
+                127,
+            )
+        })
+    });
+
+    crate::app::presentation::instances::begin_model_frame(state, world_camera.zoom);
+    let presentation = &mut state.match_state.match_presentation;
+    let (device, batch) = (&state.renderer.gpu.device, &state.renderer.batch_renderer);
+
+    crate::render::hd_art::bind_hd_twins(
+        device,
+        &state.renderer.gpu.queue,
+        batch,
+        presentation.sprite_atlas.as_mut(),
+        presentation.tile_atlas.as_mut(),
+        presentation.overlay_atlas.as_mut(),
+        world_camera.zoom,
+        hd_art_on,
+    );
+
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    if let Some(sprites) = presentation.sprite_atlas.as_ref()
+        && let Some(runtime) = state.match_state.sim_runtime.presentation()
+    {
+        warm_factory_products(sprites, runtime.view().simulation());
+    }
+    if let Some(sprites) = presentation.sprite_atlas.as_mut() {
+        sprites.stream_pictures(device, &state.renderer.gpu.queue, batch, world_camera.zoom);
+    }
+    let mut world = build_instances::build_world_instances(
+        &state.platform,
+        &state.renderer,
+        &state.diag,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &state.persistence,
+        vsw,
+        vsh,
+        bracket_palette,
+        &cursor_targets,
+    );
+
+    state
+        .match_state
+        .match_presentation
+        .zshape_skips
+        .borrow_mut()
+        .upload(&state.renderer.batch_renderer, &state.renderer.gpu.queue);
+    for layer in &mut world.object_layers {
+        object_extras::defer_health_to_frame(layer, world_camera.camera_pos, z);
+    }
+    let after_world = render_started.map(|_| Instant::now());
+
+    let debug = build_instances::build_debug_instances(
+        &state.diag,
+        &state.match_state,
+        &state.renderer.bit_font,
+        vsw,
+        vsh,
+    );
+    let after_debug = render_started.map(|_| Instant::now());
+
+    let rw = state.renderer.render_width(&state.frontend.screen);
+    let rh = state.renderer.render_height(&state.frontend.screen);
+
+    if let Some(ref mut shroud_buf) = state.match_state.match_presentation.shroud_buffer
+        && !state.match_state.sandbox_full_visibility
+        && let (Some(rt), Some(owner)) =
+            (state.match_state.sim_runtime.presentation(), &local_owner)
+    {
+        let view = rt.view();
+        let owner_id = view.interner().get(owner).unwrap_or_default();
+
+        let cells = view
+            .resolved_terrain()
+            .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+        let fog_options = crate::render::shroud_buffer::FogDrawOptions {
+            fog_of_war: view.session().game_options().fog_of_war,
+            current_house_defeated: view
+                .session()
+                .current_house()
+                .and_then(|house| view.houses().get(&house))
+                .is_some_and(|house| house.is_defeated()),
+        };
+        let rules = &rt.resources.rules;
+        shroud_buf.set_alpha_shapes(view.simulation().alpha_shape_draws(rules).filter_map(
+            |shape| {
+                Some(crate::render::shroud_buffer::AlphaShapeDraw {
+                    origin: shape.origin,
+                    image: rules.alpha_image(shape.image)?.clone(),
+                    frame: shape.frame,
+                })
+            },
+        ));
+        shroud_buf.rebuild_if_needed(
+            &state.renderer.gpu.device,
+            &state.renderer.gpu.queue,
+            encoder,
+            view.fog(),
+            owner_id,
+            state.match_state.input.camera_x,
+            state.match_state.input.camera_y,
+            rw,
+            rh,
+            state.match_state.input.zoom_level,
+            cells.as_ref(),
+            fog_options,
+        );
+    }
+
+    let shroud = (!state.match_state.sandbox_full_visibility)
+        .then_some(state.match_state.match_presentation.shroud_buffer.as_ref())
+        .flatten();
+    state
+        .renderer
+        .batch_renderer
+        .bind_shroud(&state.renderer.gpu.device, shroud);
+    state
+        .renderer
+        .terrain_draw_renderer
+        .bind_surface_line_a(&state.renderer.gpu.device, shroud);
+    let after_shroud = render_started.map(|_| Instant::now());
+
+    let chrono_holds = state
+        .match_state
+        .match_presentation
+        .chrono_screen
+        .overrides_tactical_draw();
+    let tactical_composite = &mut state.match_state.match_presentation.tactical_composite;
+    let steps = tactical_composite.begin_draw(cadence, times.radar_ms, chrono_holds);
+    let clock_ms = tactical_composite.clock_ms();
+
+    let housing_settled = state
+        .match_state
+        .match_presentation
+        .radar_anim
+        .as_mut()
+        .is_some_and(|radar| radar.tick(steps, times.radar_ms));
+    if housing_settled {
+        crate::app::radar_movie::end_radar_sound_loop(&mut state.audio);
+    }
+
+    if !chrono_holds {
+        let credits = state
+            .match_state
+            .match_presentation
+            .flying_credits
+            .get_mut();
+        for _ in 0..steps {
+            credits.step();
+        }
+    }
+
+    build_instances::update_minimap(
+        &state.platform,
+        &state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.persistence,
+        &local_owner,
+    );
+    let ui = build_instances::build_ui_instances(
+        &state.platform,
+        &state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &state.persistence,
+        clock_ms as u32,
+        &cursor_targets,
+    );
+    let after_ui = render_started.map(|_| Instant::now());
+
+    crate::app::presentation::sidebar_render::prepare_smooth_sidebar(
+        &state.platform,
+        &state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.persistence,
+    );
+    let sidebar = build_instances::build_sidebar_instances(
+        &state.platform,
+        &state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &state.persistence,
+    );
+    let after_sidebar = render_started.map(|_| Instant::now());
+
+    let rendered_verdict = upload_to_gpu(state, encoder, &world, &debug, &ui, &sidebar);
+    let after_upload = render_started.map(|_| Instant::now());
+    state
+        .match_state
+        .match_presentation
+        .cached_cell_body_instances = world.cell_bodies;
+
+    let mut combat_lights = Vec::new();
+    for layer in &mut world.object_layers {
+        layer.light_record_base = combat_lights.len();
+        combat_lights.extend_from_slice(&layer.light_records);
+    }
+    let persistent_light_start = combat_lights.len();
+    {
+        let presentation = &state.match_state.match_presentation;
+        combat_lights.extend(
+            presentation
+                .combat_lights
+                .draw_records(&mut presentation.detail.borrow_mut()),
+        );
+    }
+    let persistent_lights = persistent_light_start..combat_lights.len();
+    if let Some(runtime) = state.match_state.sim_runtime.presentation() {
+        state.renderer.combat_light_renderer.set_spotlight_radius(
+            &state.renderer.gpu.queue,
+            runtime.resources.rules.general.spotlight.radius,
+        );
+    }
+    state.renderer.combat_light_renderer.prepare(
+        &state.renderer.gpu,
+        &combat_lights,
+        world_camera.screen_size,
+        [
+            state.match_state.input.camera_x,
+            state.match_state.input.camera_y,
+        ],
+        world_camera.zoom,
+    );
+    let after_lights = render_started.map(|_| Instant::now());
+    let composition_view = state.renderer.combat_light_renderer.composition_view();
+
+    let sidebar_frame = crate::app::state::sidebar_frame(
+        &state.platform,
+        &state.persistence,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state.match_presentation.sidebar_layout_spec,
+    );
+    let renderer = &mut state.renderer;
+    let gpu = &renderer.gpu;
+    if let Some(surface) = renderer.sidebar_surface.as_mut() {
+        surface.set_frame(&gpu.device, &gpu.queue, sidebar_frame);
+    }
+    let surface = renderer.sidebar_surface.get_or_insert_with(|| {
+        crate::app::presentation::sidebar_surface::SidebarSurface::new(
+            &gpu.device,
+            &gpu.queue,
+            gpu.surface_format,
+            &renderer.batch_renderer,
+            sidebar_frame,
+        )
+    });
+    surface.write_cameras(&gpu.queue, renderer.batch_renderer.ui_camera_uniform());
+    surface.prepare_packed(&gpu.device, &renderer.terrain_draw_renderer);
+    state.renderer.terrain_draw_renderer.prepare(
+        &state.renderer.gpu.device,
+        state.renderer.combat_light_renderer.composition_texture(),
+        &state.renderer.depth_view,
+        state.renderer.batch_renderer.camera_uniform(),
+    );
+    let effects_started = render_started.map(|_| Instant::now());
+
+    let viewport = tactical_surface_line_viewport(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state,
+        &state.persistence,
+    );
+    let armed_super_weapon = state
+        .match_state
+        .input
+        .armed_super_weapon_type()
+        .map(str::to_owned);
+    let armed_building = state
+        .match_state
+        .input
+        .armed_building_type()
+        .map(str::to_owned);
+    let cursor_cell = (armed_super_weapon.is_some() || armed_building.is_some()).then(|| {
+        crate::app::match_runtime::sim_tick::screen_point_to_world_cell(
+            &state.match_state,
+            state.match_state.input.cursor_x,
+            state.match_state.input.cursor_y,
+        )
+    });
+    let sim_runtime = state.match_state.sim_runtime.presentation();
+    let simulation = sim_runtime.map(|runtime| &runtime.simulation);
+    let rules = sim_runtime
+        .map(|runtime| &runtime.resources.rules)
+        .or(state.frontend.frontend_rules.as_ref());
+    let show_power_plant_enhancer_range = {
+        #[cfg(feature = "phobos")]
+        {
+            rules.is_some_and(|rules| rules.power_plant_enhancer.show_range)
+                && state
+                    .match_state
+                    .match_presentation
+                    .show_power_plant_enhancer_range
+        }
+        #[cfg(not(feature = "phobos"))]
+        {
+            false
+        }
+    };
+    let match_presentation = &mut state.match_state.match_presentation;
+    let radials = crate::app::presentation::radial_indicators::build(
+        simulation,
+        state.match_state.sim_runtime.frame(),
+        rules,
+        &cursor_targets.selected,
+        armed_super_weapon.as_deref(),
+        armed_building.as_deref(),
+        cursor_cell,
+        show_power_plant_enhancer_range,
+        match_presentation.target_lines.unit_action_lines_enabled(),
+        &mut match_presentation.placement_range_pulse,
+        &mut match_presentation.superweapon_range_pulse,
+        &match_presentation.house_color_map,
+        viewport,
+        clock_ms,
+        steps,
+    );
+
+    if steps > 0 {
+        match_presentation
+            .electric_bolts
+            .follow_owners(&state.match_state.sim_runtime);
+    }
+    let presentation = &mut state.match_state.match_presentation;
+
+    let mut main = crate::app::state::process_main_draws(&state.frontend.frontend_main_rng);
+    let sim = state
+        .match_state
+        .sim_runtime
+        .presentation()
+        .map(|runtime| runtime.view().simulation());
+    let viewer = local_owner
+        .as_deref()
+        .and_then(|name| sim?.interner().get(name));
+
+    let effect_hidden = |x: i32, y: i32| {
+        let (rx, ry) = crate::app::presentation::instances::lepton_cell(x, y);
+        translucent_fog
+            && !sandbox
+            && sim.is_some_and(|sim| {
+                crate::app::presentation::instances::translucent_fog_conceals_cell(
+                    viewer,
+                    Some(sim.fog()),
+                    rx,
+                    ry,
+                    sim.session().game_options().fog_of_war,
+                    sim.resolved_terrain(),
+                )
+            })
+    };
+
+    let frame_rate = presentation.detail.borrow().frame_rate();
+    for _ in 0..steps {
+        presentation.lasers.composite(&mut main);
+        presentation
+            .electric_bolts
+            .composite(viewport, bolt_palette, &mut main, |birth| {
+                !effect_hidden(birth.to.x, birth.to.y)
+            });
+        presentation
+            .airstrike_shades
+            .step(&ui.tactical_line_calls, &main);
+        presentation.line_trails.composite(
+            |id| Some(sim?.projectiles().get(id)?.position()),
+            |owner, coord| {
+                if !translucent_fog || sandbox {
+                    return true;
+                }
+                let Some(sim) = sim else {
+                    return true;
+                };
+                if let (Some(bullet), Some(frame)) = (
+                    owner.and_then(|id| sim.projectiles().get(id)),
+                    state.match_state.sim_runtime.frame(),
+                ) {
+                    return !crate::app::presentation::instances::translucent_fog_conceals_bullet(
+                        sim,
+                        frame,
+                        bullet,
+                        [coord.x, coord.y, coord.z],
+                        local_owner.as_deref(),
+                        viewer,
+                        sim.session().game_options().fog_of_war,
+                    );
+                }
+                !effect_hidden(coord.x, coord.y)
+            },
+        );
+        presentation
+            .radiation_beams
+            .composite(frame_rate, viewport, &main, |birth| {
+                !effect_hidden(birth.to.x, birth.to.y)
+            });
+    }
+
+    let animated = !presentation.lasers.is_empty()
+        || !presentation.electric_bolts.is_empty()
+        || !presentation.line_trails.is_empty()
+        || !presentation.radiation_beams.is_empty()
+        || !ui.tactical_line_calls.is_empty()
+        || !ui.target_line.is_empty()
+        || !radials.draws.is_empty();
+
+    let animated = animated || !presentation.flying_credits.get_mut().is_empty();
+    presentation.tactical_composite.record_contents(animated);
+    let bolt_lines = presentation.electric_bolts.shown(viewport.camera);
+
+    let tactical_draws = crate::app::presentation::airstrike_lines::composite(
+        &ui.tactical_line_calls,
+        clock_ms as u32,
+        &presentation.airstrike_shades,
+        viewport,
+    );
+    let segments = presentation.line_trails.shown();
+    let beam_draws = presentation.radiation_beams.shown(viewport.camera);
+    let terrain = &mut state.renderer.terrain_draw_renderer;
+    let gpu = &state.renderer.gpu;
+    terrain.begin_surface_lines();
+    let laser_draws = presentation
+        .lasers
+        .draws()
+        .filter(|draw| !effect_hidden(draw.to.x, draw.to.y));
+    let surface_effects = terrain.prepare_surface_lines(
+        &gpu.device,
+        &gpu.queue,
+        laser_draws,
+        bolt_lines
+            .iter()
+            .copied()
+            .map(crate::render::surface_line::SurfaceDraw::Line),
+        segments,
+        beam_draws,
+        &radials.draws,
+        viewport,
+        |color| {
+            if matches!(color, crate::render::laser::LaserDrawColor::House(_)) {
+                let mut detail = presentation.detail.borrow_mut();
+                detail.frame_rate() >= detail.minimum_frame_rate()
+                    && presentation.in_game_options.detail_level != 0
+            } else {
+
+                presentation.in_game_options.detail_level != 0
+            }
+        },
+    );
+    let tactical_lines = terrain.prepare_surface_lines(
+        &gpu.device,
+        &gpu.queue,
+        std::iter::empty(),
+        tactical_draws.iter().copied(),
+        &[],
+        &[],
+        &[],
+        viewport,
+        |_| false,
+    );
+    for layer in &mut world.object_layers {
+        layer.line_batches = layer
+            .surface_draws
+            .iter()
+            .map(|lines| {
+                terrain.prepare_surface_lines(
+                    &gpu.device,
+                    &gpu.queue,
+                    std::iter::empty(),
+                    lines.iter().copied(),
+                    &[],
+                    &[],
+                    &[],
+                    viewport,
+                    |_| false,
+                )
+            })
+            .collect();
+    }
+    for layer in &mut world.object_layers {
+        for run in &mut layer.extras_runs {
+            if let draw_plan_lowering::ObjectExtrasRun::Lines { lines, batch, .. } = run {
+                *batch = terrain.prepare_surface_lines(
+                    &gpu.device,
+                    &gpu.queue,
+                    std::iter::empty(),
+                    layer.extras_lines[lines.clone()]
+                        .iter()
+                        .copied()
+                        .map(crate::render::surface_line::SurfaceDraw::Line),
+                    &[],
+                    &[],
+                    &[],
+                    viewport,
+                    |_| false,
+                );
+            }
+        }
+    }
+
+    let ion_blasts = crate::app::presentation::ion_blasts::draws(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state,
+        &state.persistence,
+    );
+    state.renderer.terrain_draw_renderer.prepare_ion_blasts(
+        &state.renderer.gpu.device,
+        &state.renderer.gpu.queue,
+        &ion_blasts,
+        world_camera.zoom,
+    );
+    let after_effects = render_started.map(|_| Instant::now());
+
+    draw_passes::dispatch_draw_passes(
+        &state.platform,
+        &mut state.renderer,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &state.persistence,
+        encoder,
+        &composition_view,
+        &draw_passes::DrawPassData {
+            cell_body_draws: &world.cell_body_draws,
+            terrain: &world.terrain.normal,
+            smudge: &world.smudge,
+            smudge_cuts: &world.smudge_cuts,
+            bridge_shadows: &world.bridge_body_shadow,
+            object_layers: &world.object_layers,
+            fogged_objects: &world.fogged_objects,
+            building_status_text: &world.building_status_text,
+            surface_effects,
+            tactical_lines,
+            persistent_lights,
+            sidebar_unavailable: &sidebar.unavailable,
+            sidebar_flash: &sidebar.flash,
+            sidebar_gclock: &sidebar.gclock,
+            minimap: &sidebar.minimap,
+            viewport_rect: &sidebar.viewport_rect,
+            smooth_chrome: sidebar.smooth_chrome,
+            smooth_command_bar: sidebar.smooth_command_bar,
+        },
+    );
+    let finished = render_started.map(|_| Instant::now());
+
+    let submitted = state.renderer.terrain_draw_renderer.frame_submit_time();
+    {
+        let renderer = &mut state.renderer;
+        renderer.pass_log.note(
+            &renderer.gpu,
+            &mut renderer.performance_overlay,
+            renderer.terrain_draw_renderer.closed_passes(),
+            renderer.terrain_draw_renderer.submissions(),
+            render_started
+                .zip(finished)
+                .map(|(started, finished)| finished.duration_since(started)),
+        );
+    }
+    let phases = render_started.map(|render_started| RenderPhases {
+        snapshot: after_snapshot.unwrap().duration_since(render_started),
+        terrain: world.spans.terrain,
+        objects: world.spans.objects,
+        world: after_world
+            .unwrap()
+            .duration_since(phase1_started.unwrap())
+            .saturating_sub(world.spans.terrain + world.spans.objects),
+        debug: after_debug.unwrap().duration_since(after_world.unwrap()),
+        shroud: after_shroud.unwrap().duration_since(after_debug.unwrap()),
+        ui: after_ui.unwrap().duration_since(after_shroud.unwrap()),
+        sidebar: after_sidebar.unwrap().duration_since(after_ui.unwrap()),
+        upload: after_upload.unwrap().duration_since(after_sidebar.unwrap()),
+        lights: after_lights.unwrap().duration_since(after_upload.unwrap()),
+        effects: after_effects
+            .unwrap()
+            .duration_since(effects_started.unwrap()),
+        draw_calls: finished
+            .unwrap()
+            .duration_since(after_effects.unwrap())
+            .saturating_sub(submitted),
+        handoff: submitted,
+        other: phase1_started
+            .unwrap()
+            .duration_since(after_snapshot.unwrap())
+            + effects_started
+                .unwrap()
+                .duration_since(after_lights.unwrap()),
+    });
+    state
+        .match_state
+        .match_presentation
+        .cached_terrain_instances = std::mem::take(&mut world.terrain.normal);
+    Ok(GameRenderOutput {
+        instance_counts: sidebar.emitted_instance_counts(),
+        sidebar_view_revision: sidebar.view_revision,
+        rendered_verdict,
+        times,
+        particle_draws: world.particle_draws,
+        phases,
+        software_cursor: ui.software_cursor_draw,
+    })
+}
+
+fn update_native_z_origin(
+    platform: &PlatformState,
+    renderer: &mut RendererState,
+    screen: &GameScreen,
+    match_state: &MatchState,
+    persistence: &PersistenceState,
+) {
+    let (_, y, width, height) = crate::app::input::camera::tactical_viewport_px(
+        platform,
+        renderer,
+        screen,
+        &match_state.match_presentation,
+        persistence,
+    );
+    let zoom = match_state.input.zoom_level;
+    let origin_y = (y as f32 / zoom).floor();
+    let camera = renderer.batch_renderer.camera_uniform().camera_pos;
+    let pan = renderer.native_z_seed.frame([
+        camera[0] as i32,
+        (camera[1] + origin_y) as i32,
+        (width as f32 / zoom) as i32,
+        (height as f32 / zoom) as i32,
+    ]);
+    renderer
+        .batch_renderer
+        .update_native_z_origin(&renderer.gpu.queue, origin_y, pan);
+}
+
+pub(crate) fn tactical_surface_line_viewport(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: &MatchState,
+    persistence: &PersistenceState,
+) -> crate::render::surface_line::SurfaceLineViewport {
+    let z = match_state.input.zoom_level;
+    let (x, y, w, h) = crate::app::input::camera::tactical_viewport_px(
+        platform,
+        renderer,
+        screen,
+        &match_state.match_presentation,
+        persistence,
+    );
+    let clip = [x, y, w, h].map(|v| (v as f32 / z) as i32);
+    crate::render::surface_line::SurfaceLineViewport {
+        camera: surface_line_camera(
+            [match_state.input.camera_x, match_state.input.camera_y],
+            [x, y, w, h],
+            z,
+        ),
+        clip,
+        z_origin_y: (2 * clip[1]).wrapping_sub(renderer.native_z_seed.pan()),
+
+        zoom: renderer.batch_renderer.camera_uniform().zoom,
+    }
+}
+
+pub(crate) fn surface_line_camera(camera: [f32; 2], tactical: [u32; 4], zoom: f32) -> [i32; 2] {
+    [
+        camera[0] + tactical[0] as f32 / zoom,
+        camera[1] + tactical[1] as f32 / zoom,
+    ]
+    .map(|v| v.floor() as i32)
+}
+
+fn upload_to_gpu(
+    state: &mut AppState,
+    encoder: &mut wgpu::CommandEncoder,
+    world: &WorldInstances,
+    debug: &DebugInstances,
+    ui: &UiInstances,
+    sidebar: &SidebarInstances,
+) -> Option<crate::sim::house_state::HouseOutcomeKind> {
+
+    let window_raster = crate::app::presentation::window_ui::battlefield_raster(
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state,
+    );
+    let frame_raster = state
+        .renderer
+        .bit_font
+        .set_raster(window_raster.unwrap_or(crate::render::bit_font::TextRaster::NATIVE));
+
+    #[cfg(target_os = "android")]
+    if state.frontend.screen == crate::ui::game_screen::GameScreen::InGame {
+        crate::app::input::messages::maybe_post_chat_hint(state);
+    }
+    crate::app::input::messages::advance_messages(
+        &state.diag,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &mut state.audio.sfx_player,
+    );
+    let mut message_hud = std::mem::take(&mut state.match_state.match_presentation.message_hud);
+    let (message_fill, message_text) = crate::app::input::messages::build_message_instances(
+        &state.platform.ime,
+        &state.renderer.bit_font,
+        &state.frontend.screen,
+        &state.match_state,
+        &mut message_hud,
+    );
+    state.match_state.match_presentation.message_hud = message_hud;
+    let verdict = crate::app::presentation::outcome_banner::visible_verdict(&state.match_state);
+    let mut banner_huds =
+        std::mem::take(&mut state.match_state.match_presentation.outcome_banner_huds);
+    let (outcome_shape, outcome_text) = match verdict {
+        Some(kind) => crate::app::presentation::outcome_banner::instances(
+            &state.platform,
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state,
+            &state.process_assets,
+            &state.persistence,
+            kind,
+            &mut banner_huds,
+        ),
+        None => {
+            banner_huds.clear();
+            Default::default()
+        }
+    };
+    state.match_state.match_presentation.outcome_banner_huds = banner_huds;
+    let rendered_verdict =
+        verdict.filter(|_| !outcome_shape.is_empty() || !outcome_text.is_empty());
+
+    let mut tooltip_hud = std::mem::take(&mut state.match_state.match_presentation.tooltip_hud);
+    let (mut tooltip_fill, mut tooltip_border, mut tooltip_text) =
+        crate::app::input::tooltips::build_tooltip_instances(
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &mut tooltip_hud,
+        );
+    state.match_state.match_presentation.tooltip_hud = tooltip_hud;
+
+    {
+        let mut edit_hud =
+            std::mem::take(&mut state.match_state.match_presentation.layout_edit_hud);
+        let (fills, borders, texts) = crate::app::input::layout_edit::instances(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &state.process_assets,
+            &state.persistence,
+            &mut edit_hud,
+        );
+        state.match_state.match_presentation.layout_edit_hud = edit_hud;
+        tooltip_fill.extend(fills);
+        tooltip_border.extend(borders);
+        tooltip_text.extend(texts);
+    }
+
+    crate::app::presentation::super_timers::update_super_timers(
+        &state.platform,
+        &state.renderer,
+        &state.diag,
+        &state.frontend,
+        &mut state.match_state,
+        &state.process_assets,
+        &state.persistence,
+    );
+    let mut timer_hud = std::mem::take(&mut state.match_state.match_presentation.super_timer_hud);
+    let (mut super_timer_fill, mut super_timer_text) =
+        crate::app::presentation::super_timers::build_super_timer_instances(
+            &state.platform,
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state,
+            &state.persistence,
+            &mut timer_hud,
+        );
+    state.match_state.match_presentation.super_timer_hud = timer_hud;
+
+    {
+        let (boxes, texts) = crate::app::presentation::ares_tactical_text::build_instances(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &state.process_assets,
+            &state.persistence,
+        );
+        super_timer_fill.extend(boxes);
+        super_timer_text.extend(texts);
+    }
+
+    {
+        let side_text = state
+            .match_state
+            .match_presentation
+            .sidebar_layout_spec
+            .side_text;
+        let placed = crate::app::presentation::layout_parts::placed(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &state.process_assets,
+            &state.persistence,
+        );
+        let layout_parts = &mut state.match_state.match_presentation.added_part_huds.field;
+        layout_parts.draw(
+            &placed,
+            crate::render::sidebar_text::native_outline_from(side_text),
+            [
+                state.match_state.input.camera_x,
+                state.match_state.input.camera_y,
+            ],
+            &state.renderer.bit_font,
+        );
+        super_timer_fill.extend_from_slice(layout_parts.boxes());
+        super_timer_text.extend_from_slice(layout_parts.texts());
+    }
+
+    let (build_text_fill, build_text_text) = crate::app::presentation::build_text::build_instances(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state,
+        &state.persistence,
+    );
+    state.renderer.bit_font.set_raster(frame_raster);
+
+    let [
+        message_fill,
+        tooltip_fill,
+        tooltip_border,
+        super_timer_fill,
+        build_text_fill,
+    ] = [
+        message_fill,
+        tooltip_fill,
+        tooltip_border,
+        super_timer_fill,
+        build_text_fill,
+    ]
+    .map(|quads| match window_raster {
+        Some(raster) => quads.into_iter().map(|quad| raster.quad(quad)).collect(),
+        None => quads,
+    });
+
+    let software_cursor: std::borrow::Cow<'_, [crate::render::batch::SpriteInstance]> =
+        match crate::app::presentation::window_ui::zoom_raster(
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state.input,
+        ) {
+            Some(raster) => ui
+                .software_cursor
+                .iter()
+                .map(|quad| raster.quad(*quad))
+                .collect(),
+            None => ui.software_cursor.as_slice().into(),
+        };
+
+    let (beacon_label_fill, beacon_label_outline, beacon_label_text) =
+        crate::app::presentation::beacon_labels::instances(
+            &state.platform,
+            &state.renderer,
+            &state.diag,
+            &state.frontend,
+            &state.match_state,
+            &state.persistence,
+        );
+
+    let ares = crate::app::state::active_rules(&state.frontend, &state.match_state)
+        .is_some_and(|rules| rules.ares());
+    let bounty_text = if ares {
+        let presentation = &state.match_state.match_presentation;
+        if presentation.chrono_screen.overrides_tactical_draw() {
+            Vec::new()
+        } else {
+            let (left, top, width, height) = crate::app::input::camera::tactical_viewport_px(
+                &state.platform,
+                &state.renderer,
+                &state.frontend.screen,
+                &state.match_state.match_presentation,
+                &state.persistence,
+            );
+            presentation.flying_credits.borrow().build_instances(
+                &state.renderer.bit_font,
+                [
+                    state.match_state.input.camera_x,
+                    state.match_state.input.camera_y,
+                ],
+                state.match_state.input.zoom_level,
+                [left, top, width, height],
+            )
+        }
+    } else {
+        Vec::new()
+    };
+
+    let ui_camera = state.renderer.batch_renderer.ui_camera_uniform().camera_pos;
+    let text_camera = if matches!(
+        crate::app::presentation::sidebar_surface::column_text(
+            &state.platform,
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state,
+            &state.persistence
+        ),
+        crate::app::presentation::sidebar_surface::ColumnText::Surface(Some(_))
+    ) {
+        [0.0; 2]
+    } else {
+        ui_camera
+    };
+
+    let renderer = &mut state.renderer;
+    let mut pool = renderer
+        .instance_pool
+        .record_uploads(&renderer.gpu.device, encoder);
+
+    pool.upload("debug_pathgrid", &debug.pathgrid);
+    pool.upload("debug_cell_grid", &debug.cell_grid);
+    pool.upload("debug_path", &debug.path);
+    pool.upload("debug_foot_stroke", &debug.foot_stroke);
+    pool.upload("debug_foot_nodes", &debug.foot_nodes);
+    pool.upload("debug_foot_text", &debug.foot_text);
+    pool.upload("debug_heightmap", &debug.heightmap);
+
+    pool.upload("terrain", &world.terrain.normal);
+    pool.upload("cell_body", &world.cell_bodies);
+    pool.upload(
+        "building_status_text",
+        &world.building_status_text.instances,
+    );
+    pool.upload("fogged_objects", &world.fogged_objects.instances);
+    for (layer, objects) in world.object_layers.iter().enumerate() {
+        pool.upload_page("object_layer", layer, &objects.instances);
+        pool.upload_page("object_extras", layer, &objects.extras_instances);
+    }
+    pool.upload("overlay_bridge_body_shadow", &world.bridge_body_shadow);
+
+    pool.upload("smudge", &world.smudge);
+
+    pool.upload("cell_sparkles", &world.cell_sparkles);
+
+    pool.upload(
+        "layout_field_art",
+        state
+            .match_state
+            .match_presentation
+            .added_part_huds
+            .field
+            .pictures(),
+    );
+    pool.upload("super_timer_fill", &super_timer_fill);
+    pool.upload("super_timer_text", &super_timer_text);
+    pool.upload("build_text_fill", &build_text_fill);
+    pool.upload("build_text_text", &build_text_text);
+    if ares {
+        pool.upload("bounty_text", &bounty_text);
+    }
+
+    for (house, beacons) in ui.beacons.iter().enumerate() {
+        pool.upload_page("beacons", house, beacons);
+    }
+    pool.upload("beacon_label_fill", &beacon_label_fill);
+    pool.upload("beacon_label_outline", &beacon_label_outline);
+    pool.upload("beacon_label_text", &beacon_label_text);
+    pool.upload("drag", &ui.drag);
+    pool.upload("ground_marks", &ui.ground_marks);
+    pool.upload_strokes("ground_strokes", &ui.ground_strokes);
+    pool.upload("software_cursor", &software_cursor);
+    pool.upload("placement", &ui.placement);
+    #[cfg(feature = "phobos")]
+    pool.upload("placement_ghost", &ui.placement_ghost);
+    pool.upload_strokes("factory_rally_first", &ui.factory_rally_first);
+    pool.upload_strokes("target_lines", &ui.target_line);
+    pool.upload_strokes("factory_rally_second", &ui.factory_rally_second);
+
+    pool.upload_following("minimap", &sidebar.minimap, ui_camera);
+    pool.upload_following("viewport_rect", &sidebar.viewport_rect, ui_camera);
+    pool.upload_following(
+        "radar_content_boundary",
+        &sidebar.content_boundary,
+        ui_camera,
+    );
+    pool.upload_following("sidebar_chrome", &sidebar.chrome, ui_camera);
+    pool.upload_following("command_bar", &sidebar.command_bar, ui_camera);
+    pool.upload_following("radar_anim", &sidebar.radar_anim, ui_camera);
+    pool.upload_following("sidebar_cameo", &sidebar.cameo, ui_camera);
+    pool.upload_following("sidebar_cameo_hover", &sidebar.cameo_hover, ui_camera);
+    pool.upload_following("sidebar_unavailable", &sidebar.unavailable, ui_camera);
+    pool.upload_following("sidebar_flash", &sidebar.flash, ui_camera);
+    pool.upload_following("sidebar_gclock", &sidebar.gclock, ui_camera);
+    pool.upload_following("sidebar_queue_overlay", &sidebar.queue_overlay, ui_camera);
+    pool.upload_following("sidebar_queue_text", &sidebar.queue_text, text_camera);
+    pool.upload_following("sidebar_label_overlay", &sidebar.label_overlay, ui_camera);
+    pool.upload_following("sidebar_label_text", &sidebar.label_text, text_camera);
+    pool.upload_following("sidebar_cameo_overlay", &sidebar.cameo_overlay, ui_camera);
+    pool.upload_following("sidebar_text", &sidebar.text, text_camera);
+    #[cfg(feature = "phobos")]
+    {
+        pool.upload("sw_sidebar_chrome", &sidebar.sw_sidebar_chrome);
+        pool.upload("sw_sidebar_cameo", &sidebar.sw_sidebar_cameo);
+        pool.upload("sw_sidebar_gclock", &sidebar.sw_sidebar_gclock);
+        pool.upload("sw_sidebar_hover", &sidebar.sw_sidebar_hover);
+        pool.upload("sw_sidebar_overlay", &sidebar.sw_sidebar_overlay);
+        pool.upload("sw_sidebar_text", &sidebar.sw_sidebar_text);
+    }
+    pool.upload("message_text", &message_text);
+    pool.upload("message_fill", &message_fill);
+    pool.upload("outcome_shape", &outcome_shape);
+    pool.upload("outcome_text", &outcome_text);
+    pool.upload("tooltip_fill", &tooltip_fill);
+    pool.upload("tooltip_border", &tooltip_border);
+    pool.upload("tooltip_text", &tooltip_text);
+    rendered_verdict
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+fn warm_factory_products(
+    sprites: &crate::render::sprite_atlas::SpriteAtlas,
+    sim: &crate::sim::world::Simulation,
+) {
+    const WARM_FROM: u16 = crate::sim::production::PRODUCTION_STEPS * 3 / 4;
+    for factory in sim.production().factories().iter_insertion_ordered() {
+        let Some(object) = factory.object().filter(|_| factory.progress() >= WARM_FROM) else {
+            continue;
+        };
+        let type_id = sim.interner().resolve(object.type_id);
+        sprites.warm_type(type_id);
+        sprites.warm_type(&smol_str::format_smolstr!("{type_id}_MAKE"));
+    }
+}
+
+#[cfg(all(test, tests_app_presentation_render))]
+mod tests {
+    include!("../render_tests.rs");
+}

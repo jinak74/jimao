@@ -1,0 +1,182 @@
+use crate::sim::command::{Command, CommandEnvelope, CommandRecord};
+use crate::sim::command_queue::LocalCommandEvent;
+use crate::sim::command_queue::{DoListEvent, SemanticEventHeader};
+use crate::sim::entity_store::EntityStore;
+use crate::sim::houses::Houses;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::world::command_schedule::command_dispatch_mode;
+use crate::sim::world::world_commands::decode_native_command_record;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum QueuedCommand {
+    Native {
+        record: CommandRecord,
+
+        diagnostic_issue_tick: u64,
+    },
+    Semantic {
+        envelope: CommandEnvelope,
+        processed: bool,
+    },
+}
+
+impl QueuedCommand {
+
+    pub(super) fn from_envelope(envelope: CommandEnvelope) -> Self {
+        match envelope {
+            CommandEnvelope {
+                execute_tick,
+                payload: Command::SynchronizedRecord { record },
+                ..
+            } => Self::Native {
+                record,
+                diagnostic_issue_tick: execute_tick,
+            },
+            envelope => Self::Semantic {
+                envelope,
+                processed: false,
+            },
+        }
+    }
+
+    pub(super) fn semantic(&self) -> Option<&CommandEnvelope> {
+        match self {
+            Self::Semantic { envelope, .. } => Some(envelope),
+            Self::Native { .. } => None,
+        }
+    }
+
+    pub(super) fn record(&self) -> Option<&CommandRecord> {
+        match self {
+            Self::Native { record, .. } => Some(record),
+            Self::Semantic { .. } => None,
+        }
+    }
+
+    pub(super) fn record_mut(&mut self) -> Option<&mut CommandRecord> {
+        match self {
+            Self::Native { record, .. } => Some(record),
+            Self::Semantic { .. } => None,
+        }
+    }
+
+    pub(super) fn replay_envelope(&self) -> CommandEnvelope {
+        match self {
+            Self::Native {
+                record,
+                diagnostic_issue_tick,
+            } => CommandEnvelope::synchronized(record.clone(), *diagnostic_issue_tick),
+            Self::Semantic { envelope, .. } => envelope.clone(),
+        }
+    }
+
+    pub(super) fn diagnostic_envelope(
+        &self,
+        entities: &EntityStore,
+        session: &ScenarioSession,
+        houses: &Houses,
+    ) -> CommandEnvelope {
+        match self {
+            Self::Native {
+                record,
+                diagnostic_issue_tick,
+            } => decode_native_command_record(
+                entities,
+                session,
+                houses,
+                record,
+                *diagnostic_issue_tick,
+            )
+            .unwrap_or_else(|| self.replay_envelope()),
+            Self::Semantic { envelope, .. } => envelope.clone(),
+        }
+    }
+
+    pub(super) fn projected_envelope(
+        &self,
+        entities: &EntityStore,
+        session: &ScenarioSession,
+        houses: &Houses,
+    ) -> Option<CommandEnvelope> {
+        if self.is_processed() {
+            return None;
+        }
+        let execute_tick = session.tick().saturating_add(1);
+        match self {
+            Self::Native { record, .. } => {
+                let native_frame = session.binary_frame() as i32;
+                if record.frame_stamp() > native_frame
+                    || (record.frame_stamp() < native_frame
+                        && command_dispatch_mode(session).skips_late(Some(record.opcode())))
+                {
+                    return None;
+                }
+                decode_native_command_record(entities, session, houses, record, execute_tick)
+            }
+            Self::Semantic { envelope, .. } => {
+                (envelope.execute_tick <= execute_tick).then(|| envelope.clone())
+            }
+        }
+    }
+}
+
+impl LocalCommandEvent for QueuedCommand {
+    fn consumes_native_outlist_slot(&self) -> bool {
+        match self {
+            Self::Native { .. } => true,
+            Self::Semantic { envelope, .. } => envelope.consumes_native_outlist_slot(),
+        }
+    }
+}
+
+impl DoListEvent for QueuedCommand {
+    fn native_record(&self) -> Option<&CommandRecord> {
+        self.record()
+    }
+
+    fn native_record_mut(&mut self) -> Option<&mut CommandRecord> {
+        self.record_mut()
+    }
+
+    fn semantic_header(&self) -> Option<SemanticEventHeader> {
+        let envelope = self.semantic()?;
+        let opcode = match &envelope.payload {
+            Command::PlanningRecord { record } => Some(record.opcode()),
+            Command::OpenOptions => Some(crate::sim::command::OPTIONS_OPCODE),
+            command if command.megamission_actor().is_some() => {
+                Some(crate::sim::command::MEGAMISSION_OPCODE)
+            }
+            _ => None,
+        };
+        Some(SemanticEventHeader {
+            owner: envelope.owner,
+            execute_tick: envelope.execute_tick,
+            opcode,
+        })
+    }
+
+    fn consumes_native_dolist_slot(&self) -> bool {
+        self.consumes_native_outlist_slot()
+    }
+
+    fn is_processed(&self) -> bool {
+        match self {
+            Self::Native { record, .. } => record.is_processed(),
+            Self::Semantic { processed, .. } => *processed,
+        }
+    }
+
+    fn mark_processed(&mut self) {
+        match self {
+            Self::Native { record, .. } => record.mark_processed(),
+            Self::Semantic { processed, .. } => *processed = true,
+        }
+    }
+
+    fn clear_processed(&mut self) {
+        match self {
+            Self::Native { record, .. } => record.clear_processed(),
+            Self::Semantic { processed, .. } => *processed = false,
+        }
+    }
+}

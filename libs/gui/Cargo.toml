@@ -1,0 +1,13 @@
+[package]
+name = "jimao-gui"
+version = "0.3.8"
+edition = "2024"
+description = "Retained-mode, game-agnostic GUI library"
+license = "MIT"
+publish = false
+
+[dependencies]
+web-time = "1"
+
+[lints]
+workspace = true

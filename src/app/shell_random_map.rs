@@ -1,0 +1,2989 @@
+use super::*;
+use crate::app::frontend::shell_layout::random_map_setup_layout;
+use crate::app::frontend::shell_transition::ShellSlideKind;
+use crate::app::frontend::state::FrontendState;
+use crate::app::match_runtime::sim_host::SimWrite;
+use crate::app::match_runtime::state::MatchState;
+use crate::app::process_assets::ProcessAssets;
+use crate::app::renderer_state::RendererState;
+use crate::app::shell_main_menu::ClientStep;
+use crate::map::skirmish_scenarios::{RANDMAP_PREVIEW, RANDMAP_SED};
+use crate::sim::rng::MainRng;
+use crate::ui::skirmish_shell::SkirmishShellState;
+use crate::ui::skirmish_shell::page::Pointer;
+use crate::util::config::GameConfig;
+
+pub(super) const RANDOM_MAP_DESCRIPTION_KEY: &str = "JIM:RandomMapDescription";
+pub(super) const RANDOM_MAP_DESCRIPTION_FALLBACK: &str = "Random Map";
+
+const RANDOM_MAP_PREVIEW_CLIFF_BACK_IMPASSABILITY: u8 = 2;
+
+pub(super) fn random_map_dialog(
+    skirmish_shell: &mut SkirmishShellState,
+) -> Option<&mut crate::ui::skirmish_shell::RandomMapSetupModalState> {
+    skirmish_shell.random_map_setup_modal.as_mut()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RandomMapStorageKey {
+    theater: i32,
+    num_players: i32,
+    width: i32,
+    height: i32,
+}
+
+impl RandomMapStorageKey {
+    fn from_options(options: &crate::map::rmg::RmgOptions) -> Self {
+        let mut normalized = options.clone();
+        normalized.normalize();
+        Self {
+            theater: normalized.theater,
+            num_players: normalized.num_players,
+            width: normalized.width,
+            height: normalized.height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RandomMapStorageDecision {
+    key: RandomMapStorageKey,
+    reinitialize: bool,
+}
+
+impl RandomMapStorageDecision {
+    #[cfg(test)]
+    pub(super) fn reinitializes(self) -> bool {
+        self.reinitialize
+    }
+
+    fn apply_resize_to(&self, shared_cell_dummy: &crate::map::resolved_terrain::SharedCellDummy) {
+        if self.reinitialize {
+
+            shared_cell_dummy.reconstruct_for_map_resize();
+        }
+    }
+}
+
+fn build_random_map_preview_grid(
+    map_file: &crate::map::map_file::MapFile,
+    theater: Option<&crate::map::theater::TheaterData>,
+    asset_manager: Option<&crate::assets::asset_manager::AssetManager>,
+    terrain_rules: Option<&crate::rules::terrain_rules::TerrainRules>,
+    main: &mut crate::sim::rng::MainRngDraws,
+    selector_cache: &mut crate::map::tile_variant_selector::TileVariantSelectorCache,
+) -> crate::map::resolved_terrain::ResolvedTerrainGrid {
+    let mut raw_draw = || main.next_u32();
+    let mut selector = selector_cache.begin_load(&mut raw_draw);
+
+    let mut scenario_fill_ranged = |low, high| {
+        debug_assert_eq!((low, high), (0, 0));
+        0
+    };
+    crate::map::resolved_terrain::ResolvedTerrainGrid::build_with_variant_selector(
+        map_file,
+        theater,
+        asset_manager,
+        terrain_rules,
+        None,
+        None,
+        false,
+        RANDOM_MAP_PREVIEW_CLIFF_BACK_IMPASSABILITY,
+        &mut scenario_fill_ranged,
+        &mut selector,
+    )
+}
+
+struct RandomMapPreviewRules {
+    rules: crate::rules::ruleset::RuleSet,
+}
+
+impl RandomMapPreviewRules {
+    fn from_processed(
+        owner: &crate::rules::process_owner::NativeRulesProcessOwner,
+        processed: &crate::rules::native_processing::ProcessedRulesLayers,
+        assets: &crate::assets::asset_manager::AssetManager,
+        theater_ext: &str,
+    ) -> Option<Self> {
+        let mut rules = crate::rules::ruleset::RuleSet::from_processed_rules(processed).ok()?;
+
+        let _ares_way = crate::rules::ares_switch::read_ares_way(rules.reads_ares_way());
+        rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(
+            owner.fixed_art(),
+        ));
+
+        rules.bind_terrain_assets(
+            assets,
+            theater_ext,
+            crate::rules::terrain_asset_catalog::TerrainAssetLoadPhase::Fresh,
+        );
+        Some(Self { rules })
+    }
+}
+
+fn random_map_preview_cells(
+    map_file: &crate::map::map_file::MapFile,
+    resolved_terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
+    preview_rules: Option<&RandomMapPreviewRules>,
+    assets: Option<&crate::assets::asset_manager::AssetManager>,
+    theater_ext: &str,
+) -> Vec<crate::map::rmg::preview::PreviewCell> {
+    let headers = match (preview_rules, assets) {
+        (Some(rules), Some(assets)) => {
+            let registry = rules.rules.overlay_registry();
+            let names = map_file
+                .overlays
+                .iter()
+                .filter_map(|overlay| {
+                    Some((
+                        overlay.overlay_id,
+                        registry.name(overlay.overlay_id)?.to_owned(),
+                    ))
+                })
+                .collect();
+            crate::render::overlay_atlas::compute_overlay_radar_colors(
+                assets,
+                registry,
+                crate::render::overlay_atlas::OverlayRadarColorSource::OverlayType,
+                &names,
+                theater_ext,
+                &map_file.header.theater,
+                rules.rules.art(),
+            )
+        }
+        _ => Default::default(),
+    };
+    let format = crate::render::native_surface_format::RGB565;
+    let overlay_radar = |id: u8, stage: u8, ground: ([u8; 3], [u8; 3])| {
+        let flags = preview_rules?.rules.overlay_registry().flags(id)?;
+        let declared = format.pack_rgb8(flags.radar_color.unwrap_or([0; 3]));
+        let header = format.pack_rgb8(headers.get(&(id, stage)).copied().unwrap_or([0; 3]));
+        let (source, amount) = if flags.tiberium {
+            let source = if declared > 5 { declared } else { header };
+            (
+                source,
+                if stage < 2 {
+                    25
+                } else if stage < 5 {
+                    50
+                } else {
+                    75
+                },
+            )
+        } else {
+            let source = if header > 5 { header } else { declared };
+            if source == 0 {
+                return None;
+            }
+            (source, 100)
+        };
+        if amount == 100 {
+            let rgb = format.unpack_rgb8(source);
+            return Some((rgb, rgb));
+        }
+
+        let first = format.mix_packed_rgb16(source, format.pack_rgb8(ground.1), amount);
+        let left = format.mix_packed_rgb16(source, 0, amount);
+        let right = format.mix_packed_rgb16(source, first, amount);
+        Some((format.unpack_rgb8(left), format.unpack_rgb8(right)))
+    };
+
+    let mut terrain_heads = std::collections::HashMap::new();
+    if let Some(rules) = preview_rules {
+        for object in &map_file.terrain_objects {
+            let Some(kind) = rules
+                .rules
+                .terrain_object_type_case_insensitive(&object.name)
+            else {
+                continue;
+            };
+            let offsets = match kind.occupied_cell_offsets() {
+                Ok(offsets) => offsets,
+                Err(error) => {
+
+                    log::warn!("Cannot project random-map Terrain: {error}");
+                    continue;
+                }
+            };
+
+            if (object.rx, object.ry) == (0, 0) {
+                continue;
+            }
+            for (dx, dy) in offsets {
+                let cell = (
+                    object.rx.wrapping_add_signed(dx),
+                    object.ry.wrapping_add_signed(dy),
+                );
+                if let Some(index) =
+                    resolved_terrain.native_fixed_cell_index(cell.0 as i16, cell.1 as i16)
+                {
+                    let cell = &resolved_terrain.cells()[index];
+                    terrain_heads.insert((cell.rx, cell.ry), kind.radar_color);
+                }
+            }
+        }
+    }
+    let terrain_radar = |x, y, ground: ([u8; 3], [u8; 3])| {
+
+        let source = format.pack_rgb8(*terrain_heads.get(&(x, y))?);
+        let left = format.mix_packed_rgb16(source, format.pack_rgb8(ground.0), 75);
+        let right = format.mix_packed_rgb16(source, format.pack_rgb8(ground.1), 75);
+        Some((format.unpack_rgb8(left), format.unpack_rgb8(right)))
+    };
+    let mut cells = crate::map::rmg::preview::preview_cells_from_map(
+        map_file,
+        resolved_terrain,
+        &overlay_radar,
+        &terrain_radar,
+    );
+    for cell in &mut cells {
+        cell.left = format.unpack_rgb8(format.pack_rgb8(cell.left));
+        cell.right = format.unpack_rgb8(format.pack_rgb8(cell.right));
+    }
+    cells
+}
+
+pub(super) struct RandomMapPreviewInputs<'a> {
+    theater: &'a crate::map::theater::TheaterData,
+    terrain_rules: &'a crate::rules::terrain_rules::TerrainRules,
+    preview_rules: Option<&'a RandomMapPreviewRules>,
+}
+
+pub(super) fn rasterise_random_map(
+    map_file: &crate::map::map_file::MapFile,
+    markers: &[(u16, u16)],
+    inputs: RandomMapPreviewInputs<'_>,
+    asset_manager: Option<&crate::assets::asset_manager::AssetManager>,
+    main: &mut crate::sim::rng::MainRngDraws,
+    selector_cache: &mut crate::map::tile_variant_selector::TileVariantSelectorCache,
+) -> Option<crate::map::rmg::preview::PreviewImage> {
+
+    let resolved_terrain = build_random_map_preview_grid(
+        map_file,
+        Some(inputs.theater),
+        asset_manager,
+        Some(inputs.terrain_rules),
+        main,
+        selector_cache,
+    );
+    let cells = random_map_preview_cells(
+        map_file,
+        &resolved_terrain,
+        inputs.preview_rules,
+        asset_manager,
+        inputs.theater.extension,
+    );
+    crate::map::rmg::preview::render_preview(&cells, markers)
+}
+
+pub(crate) struct RandomMapGenerationJob {
+    receiver: std::sync::mpsc::Receiver<RandomMapUpdate>,
+
+    theater: Box<crate::map::theater::TheaterData>,
+    terrain_rules: Box<crate::rules::terrain_rules::TerrainRules>,
+    preview_rules: Option<RandomMapPreviewRules>,
+
+    accept_on_finish: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AcceptedRmgStartStaging {
+    starts: Vec<crate::map::waypoints::Waypoint>,
+}
+
+impl AcceptedRmgStartStaging {
+
+    pub(crate) fn from_scenario_staging(
+        staging: &crate::map::preview::ScenarioStartStaging,
+    ) -> Self {
+        Self {
+            starts: staging
+                .defined_cells()
+                .map(|(slot, (rx, ry))| crate::map::waypoints::Waypoint {
+                    index: slot as u32,
+                    rx: rx as u16,
+                    ry: ry as u16,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn from_retained_staging(
+        staging: &crate::map::preview::ScenarioStartStaging,
+        selected_map_file: Option<&str>,
+    ) -> Option<Self> {
+        let random_map =
+            selected_map_file.is_some_and(|file| file.eq_ignore_ascii_case(RANDMAP_SED));
+        (random_map && staging.defined_cells().next().is_some())
+            .then(|| Self::from_scenario_staging(staging))
+    }
+
+    pub(crate) fn into_waypoint_table(
+        self,
+    ) -> std::collections::HashMap<u32, crate::map::waypoints::Waypoint> {
+        self.starts
+            .into_iter()
+            .map(|waypoint| (waypoint.index, waypoint))
+            .collect()
+    }
+
+    pub(crate) fn waypoint_table_for_admission(
+        &self,
+    ) -> std::collections::HashMap<u32, crate::map::waypoints::Waypoint> {
+        self.starts
+            .iter()
+            .copied()
+            .map(|waypoint| (waypoint.index, waypoint))
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AcceptedRandomMapLaunch {
+    presentation_preview: crate::map::rmg::GeneratedMap,
+    start_staging: AcceptedRmgStartStaging,
+}
+
+impl AcceptedRandomMapLaunch {
+    pub(crate) fn into_parts(self) -> (crate::map::rmg::GeneratedMap, AcceptedRmgStartStaging) {
+        (self.presentation_preview, self.start_staging)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RandomMapGenerationRetention {
+    candidate: Option<crate::map::rmg::GeneratedMap>,
+    accepted_launch: Option<(String, AcceptedRandomMapLaunch)>,
+
+    map_storage_key: Option<RandomMapStorageKey>,
+
+    pending_process_mapgen: Option<crate::rng_continuation::MapGenRngContinuation>,
+
+    generated_header: crate::map::preview::ScenarioStartStaging,
+}
+
+impl RandomMapGenerationRetention {
+
+    pub(crate) fn publish_mapgen_continuation(
+        &mut self,
+        resident: Option<&mut crate::sim::world::Simulation>,
+        continuation: crate::rng_continuation::MapGenRngContinuation,
+    ) {
+        match resident {
+            Some(simulation) => {
+                assert!(
+                    self.pending_process_mapgen.is_none(),
+                    "resident Simulation cannot coexist with pending cold MapGen transport"
+                );
+                simulation.install_mapgen_continuation(continuation);
+            }
+            None => self.pending_process_mapgen = Some(continuation),
+        }
+    }
+
+    pub(crate) fn snapshot_mapgen_continuation_for_fresh_load(
+        &self,
+        resident: Option<&crate::sim::world::Simulation>,
+    ) -> Option<crate::rng_continuation::MapGenRngContinuation> {
+        match resident {
+            Some(simulation) => {
+                assert!(
+                    self.pending_process_mapgen.is_none(),
+                    "resident Simulation cannot coexist with pending cold MapGen transport"
+                );
+                Some(simulation.mapgen_continuation_for_fresh_load())
+            }
+            None => self
+                .pending_process_mapgen
+                .as_ref()
+                .map(crate::rng_continuation::MapGenRngContinuation::snapshot_for_fresh_load),
+        }
+    }
+
+    pub(crate) fn discard_pending_mapgen_on_simulation_install(&mut self) {
+        self.pending_process_mapgen = None;
+    }
+
+    pub(super) fn map_storage_decision(
+        &self,
+        options: &crate::map::rmg::RmgOptions,
+    ) -> RandomMapStorageDecision {
+        let key = RandomMapStorageKey::from_options(options);
+        RandomMapStorageDecision {
+            key,
+            reinitialize: self.map_storage_key != Some(key),
+        }
+    }
+
+    pub(super) fn begin_map_storage_decision(
+        &mut self,
+        options: &crate::map::rmg::RmgOptions,
+    ) -> RandomMapStorageDecision {
+        let decision = self.map_storage_decision(options);
+        if decision.reinitialize {
+
+            self.map_storage_key = None;
+        }
+        decision
+    }
+
+    pub(super) fn commit_map_storage_decision(&mut self, decision: RandomMapStorageDecision) {
+        self.map_storage_key = Some(decision.key);
+    }
+
+    pub(super) fn destroy_map_storage(&mut self) {
+
+        self.map_storage_key = None;
+    }
+
+    pub(super) fn begin_generation(&mut self) {
+        self.candidate = None;
+        self.accepted_launch = None;
+    }
+
+    pub(super) fn finish_generation(&mut self, generated: crate::map::rmg::GeneratedMap) {
+
+        self.generated_header = crate::app::loading::composition::scenario_start_staging(
+            &generated.map_file,
+            &generated.start_waypoints,
+        );
+        self.candidate = Some(generated);
+    }
+
+    pub(super) fn candidate(&self) -> Option<&crate::map::rmg::GeneratedMap> {
+        self.candidate.as_ref()
+    }
+
+    pub(crate) fn generated_header(&self) -> crate::map::preview::ScenarioStartStaging {
+        self.generated_header
+    }
+
+    fn cancel_setup(&mut self) {
+        self.candidate = None;
+        self.accepted_launch = None;
+    }
+
+    pub(super) fn accept_setup(&mut self, selected_map_file: &str) {
+        self.accepted_launch = self.candidate.take().map(|generated| {
+            let start_staging =
+                AcceptedRmgStartStaging::from_scenario_staging(&self.generated_header);
+            (
+                selected_map_file.to_owned(),
+                AcceptedRandomMapLaunch {
+                    presentation_preview: generated,
+                    start_staging,
+                },
+            )
+        });
+    }
+
+    pub(super) fn select_map(&mut self, selected_map_file: &str) {
+        if self
+            .accepted_launch
+            .as_ref()
+            .is_some_and(|(accepted_file, _)| {
+                !accepted_file.eq_ignore_ascii_case(selected_map_file)
+            })
+        {
+            self.accepted_launch = None;
+        }
+    }
+
+    pub(super) fn take_acceptance_for_loading(
+        &mut self,
+        selected_map_file: Option<&str>,
+    ) -> Option<AcceptedRandomMapLaunch> {
+        let (accepted_file, accepted) = self.accepted_launch.take()?;
+        selected_map_file
+            .is_some_and(|selected| accepted_file.eq_ignore_ascii_case(selected))
+            .then_some(accepted)
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_preview_for_loading(
+        &mut self,
+        selected_map_file: Option<&str>,
+    ) -> Option<crate::map::rmg::GeneratedMap> {
+        self.take_acceptance_for_loading(selected_map_file)
+            .map(|accepted| accepted.presentation_preview)
+    }
+}
+
+pub(super) enum RandomMapUpdate {
+
+    Started,
+
+    Progress {
+        percent: u8,
+        snapshot: Option<Box<crate::map::rmg::build::GenerationSnapshot>>,
+    },
+
+    Finished(Box<crate::map::rmg::GeneratedMapRun>),
+}
+
+pub(super) struct PreparedRandomMapGeneration {
+    pub(super) theater: crate::map::theater::TheaterData,
+    pub(super) terrain_rules: crate::rules::terrain_rules::TerrainRules,
+    preview_rules: Option<RandomMapPreviewRules>,
+    pub(super) settings: crate::map::rmg::RmgSettings,
+    pub(super) resolved_inputs: crate::map::rmg::build::ResolvedTheaterInputs,
+    pub(super) blocks: crate::map::rmg::theater_blocks::TheaterTileBlocks,
+    pub(super) tech_types: Vec<crate::map::rmg::phases::tech_buildings::TechType>,
+
+    pub(super) ares: bool,
+
+    pub(super) urban_catalog: crate::map::rmg::phases::urban_areas::UrbanCatalog,
+}
+
+pub(super) struct RandomMapObjects {
+    tech_types: Vec<crate::map::rmg::phases::tech_buildings::TechType>,
+
+    ares: bool,
+
+    urban: Option<(
+        crate::map::rmg::phases::urban_areas::UrbanCatalog,
+        crate::sim::rng::MainRngDraws,
+    )>,
+}
+
+impl RandomMapObjects {
+
+    pub(super) fn tech(
+        tech_types: Vec<crate::map::rmg::phases::tech_buildings::TechType>,
+        ares: bool,
+    ) -> Self {
+        Self {
+            tech_types,
+            ares,
+            urban: None,
+        }
+    }
+
+    fn generate<R>(
+        &self,
+        generate: impl FnOnce(&crate::map::rmg::build::GenerationObjects<'_>) -> R,
+    ) -> R {
+        if self.ares
+            && let Some((catalog, main)) = &self.urban
+        {
+            let main_draw = || main.next_u32();
+            return generate(&crate::map::rmg::build::GenerationObjects {
+                tech_types: &self.tech_types,
+                urban_areas: Some(crate::map::rmg::phases::urban_areas::UrbanInputs {
+                    catalog,
+                    main_draw: &main_draw,
+                }),
+                ares: self.ares,
+            });
+        }
+        generate(&crate::map::rmg::build::GenerationObjects::tech(
+            &self.tech_types,
+            self.ares,
+        ))
+    }
+}
+
+impl PreparedRandomMapGeneration {
+
+    pub(super) fn preview_inputs(&self) -> RandomMapPreviewInputs<'_> {
+        RandomMapPreviewInputs {
+            theater: &self.theater,
+            terrain_rules: &self.terrain_rules,
+            preview_rules: self.preview_rules.as_ref(),
+        }
+    }
+
+    pub(super) fn multiplayer_digest(&self) -> String {
+        let mut bytes = b"JIMAO RMG dependencies v2\0".to_vec();
+        bytes.extend_from_slice(self.settings.multiplayer_digest(self.ares).as_bytes());
+
+        bytes.extend(self.resolved_inputs.wheel_impassable.map(u8::from));
+        for facts in &self.resolved_inputs.overlay_zones {
+            bytes.extend([
+                facts.land,
+                u8::from(facts.early_land),
+                facts.zone_type.unwrap_or(0xFF),
+            ]);
+        }
+        bytes.extend_from_slice(crate::util::sha256::sha256_hex(&self.theater.ini_data).as_bytes());
+        bytes.extend_from_slice(self.blocks.multiplayer_digest().as_bytes());
+        for technology in &self.tech_types {
+            bytes.extend_from_slice(&(technology.name.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(technology.name.as_bytes());
+            bytes.extend_from_slice(&(technology.footprint.len() as u64).to_le_bytes());
+            for (x, y) in &technology.footprint {
+                bytes.extend_from_slice(&x.to_le_bytes());
+                bytes.extend_from_slice(&y.to_le_bytes());
+            }
+        }
+        bytes.push(u8::from(self.preview_rules.is_some()));
+        if let Some(preview) = &self.preview_rules {
+            let powerups = &preview.rules.powerups;
+            for slot in 0..crate::rules::powerups::POWERUP_COUNT {
+                bytes.extend_from_slice(&powerups.weights[slot].to_le_bytes());
+                bytes.extend_from_slice(&powerups.animation_index(slot).to_le_bytes());
+                bytes.push(u8::from(powerups.over_water[slot]));
+                bytes.extend_from_slice(&powerups.magnitudes[slot].bits().to_le_bytes());
+            }
+        }
+        crate::util::sha256::sha256_hex(&bytes)
+    }
+}
+
+pub(super) enum RandomMapRulesPreparation<'a> {
+    #[cfg(test)]
+    ReadOnly(Option<&'a crate::rules::process_owner::NativeRulesProcessOwner>),
+    NetworkAgreement(Option<&'a crate::rules::process_owner::NativeRulesProcessOwner>),
+    NetworkGeneration(Option<&'a mut crate::rules::process_owner::NativeRulesProcessOwner>),
+    Generation {
+        owner: Option<&'a mut crate::rules::process_owner::NativeRulesProcessOwner>,
+        reinitialize: bool,
+    },
+}
+
+pub(super) fn prepare_random_map_generation(
+    asset_manager: &mut crate::assets::asset_manager::AssetManager,
+    options: &crate::map::rmg::RmgOptions,
+    preparation: RandomMapRulesPreparation<'_>,
+    mode_rules_override: Option<&crate::rules::ini_parser::IniFile>,
+) -> Option<PreparedRandomMapGeneration> {
+    let mut settings = crate::map::rmg::RmgSettings::load(asset_manager);
+    let theater_name = crate::map::rmg::emit::theater_name(options.theater);
+
+    let network = matches!(
+        preparation,
+        RandomMapRulesPreparation::NetworkAgreement(_)
+            | RandomMapRulesPreparation::NetworkGeneration(_)
+    );
+    let Some(theater) =
+        crate::map::theater::load_theater_for_play(asset_manager, theater_name, network)
+    else {
+        log::warn!("random map: theater {theater_name} unavailable");
+        return None;
+    };
+    let prospective_rules = match &preparation {
+        #[cfg(test)]
+        RandomMapRulesPreparation::ReadOnly(Some(owner)) => Some(
+            owner
+                .random_map_preview_projection(mode_rules_override, theater_name)
+                .ok()?,
+        ),
+        RandomMapRulesPreparation::NetworkAgreement(Some(owner)) => Some(
+            owner
+                .network_random_map_preview_projection(mode_rules_override, theater_name)
+                .ok()?,
+        ),
+        _ => None,
+    };
+    let native_rules = match preparation {
+        #[cfg(test)]
+        RandomMapRulesPreparation::ReadOnly(owner) => owner,
+        RandomMapRulesPreparation::NetworkAgreement(owner) => owner,
+        RandomMapRulesPreparation::NetworkGeneration(owner) => {
+            if let Some(owner) = owner {
+                if let Err(error) =
+                    owner.prepare_network_random_map_preview(mode_rules_override, theater_name)
+                {
+                    log::warn!("Network random-map Rules preparation failed: {error}");
+                    return None;
+                }
+                Some(&*owner)
+            } else {
+                None
+            }
+        }
+        RandomMapRulesPreparation::Generation {
+            owner,
+            reinitialize,
+        } => {
+            if let Some(owner) = owner {
+                if let Err(error) = owner.prepare_random_map_preview(
+                    mode_rules_override,
+                    theater_name,
+                    reinitialize,
+                ) {
+                    log::warn!("Random-map Rules preparation failed: {error}");
+                    return None;
+                }
+                Some(&*owner)
+            } else {
+                None
+            }
+        }
+    };
+    let processed = prospective_rules
+        .as_ref()
+        .or_else(|| native_rules.and_then(|owner| owner.prepared_random_map_rules()));
+    let tech_types = match (native_rules, processed) {
+        (Some(owner), Some(processed)) => crate::map::rmg::tech_catalog::resolve(
+            processed.neutral_tech_buildings(),
+            owner.fixed_art(),
+        ),
+        _ => Vec::new(),
+    };
+
+    let ares = native_rules.is_some_and(|owner| owner.reads_ares_way());
+    let urban_catalog = if ares {
+        match (native_rules, processed) {
+            (Some(owner), Some(processed)) => crate::map::rmg::tech_catalog::resolve_ares_urban(
+                &settings,
+                processed,
+                owner.fixed_art(),
+            ),
+            _ => Default::default(),
+        }
+    } else {
+        Default::default()
+    };
+    let preview_rules = if let Some((owner, processed)) = native_rules.zip(processed) {
+        Some(RandomMapPreviewRules::from_processed(
+            owner,
+            processed,
+            asset_manager,
+            theater.extension,
+        )?)
+    } else {
+        None
+    };
+
+    if options.wants_jim_catalog()
+        && let Some((owner, preview)) = native_rules.zip(preview_rules.as_ref())
+    {
+        settings.jim_urban = crate::map::rmg::tech_catalog::resolve_jim_urban(
+            &preview.rules,
+            owner.fixed_art(),
+            &tech_types,
+            &settings.extras,
+            theater.extension,
+            theater_name,
+            options.seed_u16(),
+            |file| asset_manager.contains(file),
+        );
+    }
+    let terrain_rules = preview_rules
+        .as_ref()
+        .map(|preview| preview.rules.terrain_rules.clone())
+        .unwrap_or_default();
+    let cliff_back_impassability = preview_rules.as_ref().map_or_else(
+        || crate::rules::ruleset::GeneralRules::default().cliff_back_impassability,
+        |preview| preview.rules.general.cliff_back_impassability,
+    );
+    let empty_overlays = crate::rules::overlay_types::OverlayTypeRegistry::empty();
+    let resolved_inputs = crate::map::rmg::build::ResolvedTheaterInputs::from_theater(
+        &theater,
+        &terrain_rules,
+        preview_rules
+            .as_ref()
+            .map_or(&empty_overlays, |preview| preview.rules.overlay_registry()),
+        cliff_back_impassability,
+        &settings.extras,
+    );
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    let blocks =
+        crate::map::rmg::theater_blocks::TheaterTileBlocks::build(&theater.lookup, |name| {
+            asset_manager.get_ref(name)
+        });
+
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    let blocks =
+        crate::map::rmg::theater_blocks::TheaterTileBlocks::build_shared(&theater.lookup, |name| {
+            asset_manager.get_shared(name)
+        });
+
+    if let Some(missing) =
+        blocks.missing_cliff_tile(&theater.lookup, resolved_inputs.ids.cliffs.cliff_set)
+    {
+        log::warn!("random map: {missing}");
+        return None;
+    }
+    Some(PreparedRandomMapGeneration {
+        theater,
+        terrain_rules,
+        preview_rules,
+        settings,
+        resolved_inputs,
+        blocks,
+        tech_types,
+        ares,
+        urban_catalog,
+    })
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+pub(super) fn spawn_random_map_generation_worker(
+    _options: crate::map::rmg::RmgOptions,
+    _settings: crate::map::rmg::RmgSettings,
+    _resolved_inputs: crate::map::rmg::build::ResolvedTheaterInputs,
+    _blocks: crate::map::rmg::theater_blocks::TheaterTileBlocks,
+    _objects: RandomMapObjects,
+    _shared_cell_dummy: crate::map::resolved_terrain::SharedCellDummy,
+    _map_storage_decision: RandomMapStorageDecision,
+) -> std::io::Result<std::sync::mpsc::Receiver<RandomMapUpdate>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Random map generation is unavailable in the single-threaded Web preview",
+    ))
+}
+
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+pub(super) fn spawn_random_map_generation_worker(
+    options: crate::map::rmg::RmgOptions,
+    settings: crate::map::rmg::RmgSettings,
+    resolved_inputs: crate::map::rmg::build::ResolvedTheaterInputs,
+    blocks: crate::map::rmg::theater_blocks::TheaterTileBlocks,
+    objects: RandomMapObjects,
+    shared_cell_dummy: crate::map::resolved_terrain::SharedCellDummy,
+    map_storage_decision: RandomMapStorageDecision,
+) -> std::io::Result<std::sync::mpsc::Receiver<RandomMapUpdate>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("random-map-generate".to_string())
+        .spawn(move || {
+            map_storage_decision.apply_resize_to(&shared_cell_dummy);
+
+            let _ = sender.send(RandomMapUpdate::Started);
+            let run = objects.generate(|objects| {
+                crate::map::rmg::build::generate_map_observed(
+                    &options,
+                    &settings,
+                    &resolved_inputs,
+                    &blocks,
+                    objects,
+
+                    &mut |view| {
+                        if let Some((percent, redraw)) = dialog_milestone(view.point()) {
+                            let snapshot = redraw.then(|| Box::new(view.snapshot()));
+                            let _ = sender.send(RandomMapUpdate::Progress { percent, snapshot });
+
+                            if matches!(percent, 55 | 80) {
+                                let _ = sender.send(RandomMapUpdate::Progress {
+                                    percent: percent + 5,
+                                    snapshot: None,
+                                });
+                            }
+                        }
+                    },
+                )
+            });
+            let unfilled = run.map().unfilled_start_slots;
+            if unfilled > 0 {
+                log::warn!(
+                    "Random map is short of spawns: {} start slot(s) could \
+                     not be filled; those players have no start position",
+                    unfilled
+                );
+            }
+
+            let _ = sender.send(RandomMapUpdate::Progress {
+                percent: 100,
+                snapshot: None,
+            });
+            let _ = sender.send(RandomMapUpdate::Finished(Box::new(run)));
+        })?;
+    Ok(receiver)
+}
+
+pub(super) fn finish_random_map_generation_owners(
+    resident_simulation: Option<&mut crate::sim::world::Simulation>,
+    runtime: &mut crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
+    retention: &mut RandomMapGenerationRetention,
+    modal: &mut crate::ui::skirmish_shell::RandomMapSetupModalState,
+    run: crate::map::rmg::GeneratedMapRun,
+    preview: Option<crate::map::rmg::preview::PreviewImage>,
+    accept_on_finish: bool,
+) -> bool {
+    if resident_simulation.is_some() {
+        assert!(
+            retention.pending_process_mapgen.is_none(),
+            "resident Simulation cannot coexist with pending cold MapGen transport"
+        );
+    }
+
+    let (generated, continuation) = run.into_parts();
+    retention.publish_mapgen_continuation(resident_simulation, continuation);
+    runtime.replay_random_map_preview_construction(&generated.construction_trace);
+
+    let fairness = generated.fairness;
+    retention.finish_generation(generated);
+    modal.finish_generate(preview);
+    modal.fairness = fairness;
+    accept_on_finish
+        && matches!(
+            modal.accept(),
+            crate::ui::skirmish_shell::AcceptOutcome::Commit(_)
+        )
+}
+
+pub(super) fn begin_random_map_generation_owners(
+    runtime: &mut crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
+    retention: &mut RandomMapGenerationRetention,
+    options: &crate::map::rmg::RmgOptions,
+) {
+    runtime.remember_random_map_options(options);
+    retention.begin_generation();
+}
+
+fn custom_preset_path(dir: &std::path::Path, slot: usize) -> std::path::PathBuf {
+    dir.join(format!("JimPreset{}.vpr", slot + 1))
+}
+
+fn save_custom_preset(
+    dir: &std::path::Path,
+    slot: usize,
+    options: &crate::map::rmg::RmgOptions,
+    ares: bool,
+) -> bool {
+    let path = custom_preset_path(dir, slot);
+    let written = crate::util::file_system::create_dir_all(dir)
+        .and_then(|()| crate::util::file_system::write(&path, options.to_sed_bytes(ares)));
+    if let Err(error) = &written {
+        log::warn!(
+            "random map: could not write preset {}: {error}",
+            path.display()
+        );
+    }
+    written.is_ok()
+}
+
+pub(super) fn load_custom_presets(
+    dir: &std::path::Path,
+    ares: bool,
+) -> Vec<crate::map::rmg::RmgOptions> {
+    (0..crate::ui::skirmish_shell::CUSTOM_PRESET_SLOTS)
+        .map_while(|slot| {
+            let bytes = crate::util::file_system::read(custom_preset_path(dir, slot)).ok()?;
+            let ini = crate::rules::ini_parser::IniFile::from_bytes(&bytes).ok()?;
+            let mut options = crate::map::rmg::RmgOptions::default();
+            options.apply_sed(&ini, ares);
+            options.normalize();
+            Some(options)
+        })
+        .collect()
+}
+
+fn write_random_map_preview_to_dir(
+    dir: Option<&std::path::Path>,
+    preview: &crate::map::rmg::preview::PreviewImage,
+) {
+    let Some(dir) = dir else {
+        return;
+    };
+    let limit = crate::map::source::TransferResource::Preview.limit();
+    let mut image = std::borrow::Cow::Borrowed(preview);
+    let encoded = loop {
+        let Some(encoded) = encode_random_map_preview(&image) else {
+            return;
+        };
+        if encoded.len() <= limit || image.width < 4 || image.height < 4 {
+            break encoded;
+        }
+        image = std::borrow::Cow::Owned(image.halved());
+    };
+    let path = dir.join(RANDMAP_PREVIEW);
+    if let Err(err) = crate::util::file_system::create_dir_all(dir)
+        .and_then(|()| crate::util::file_system::write(&path, encoded))
+    {
+        log::warn!("random map: could not write {}: {err}", path.display());
+    }
+}
+
+fn encode_random_map_preview(preview: &crate::map::rmg::preview::PreviewImage) -> Option<Vec<u8>> {
+    let (Ok(width), Ok(height)) = (u16::try_from(preview.width), u16::try_from(preview.height))
+    else {
+        log::warn!(
+            "random map: preview {}x{} does not fit a PCX header",
+            preview.width,
+            preview.height
+        );
+        return None;
+    };
+    let rgb: Vec<u8> = preview
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|px| {
+            crate::render::native_surface_format::ACTIVE_RETAIL_RGB565_PRESENTATION
+                .storage_roundtrip_rgb8([px[0], px[1], px[2]])
+        })
+        .collect();
+    crate::assets::pcx_file::encode_direct_rgb(width, height, &rgb)
+        .inspect_err(|err| log::warn!("random map: could not encode the preview: {err}"))
+        .ok()
+}
+
+fn dismiss_random_map_setup_owners(
+    modal: &mut Option<crate::ui::skirmish_shell::RandomMapSetupModalState>,
+    retention: &mut RandomMapGenerationRetention,
+    dir: Option<&std::path::Path>,
+) {
+    if let Some(preview) = modal
+        .as_ref()
+        .and_then(|modal| modal.generated_preview.as_ref())
+    {
+        write_random_map_preview_to_dir(dir, preview);
+    }
+    *modal = None;
+    retention.destroy_map_storage();
+}
+
+pub(super) fn cancel_random_map_setup_owners(
+    runtime: &mut crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
+    modal: &mut Option<crate::ui::skirmish_shell::RandomMapSetupModalState>,
+    retention: &mut RandomMapGenerationRetention,
+    dir: Option<&std::path::Path>,
+) -> Option<crate::ui::skirmish_shell::ChooseMapSelection> {
+    let modal_ref = modal.as_ref()?;
+    runtime.remember_random_map_options(&modal_ref.options);
+    let previous_selection = modal_ref.cancel();
+    dismiss_random_map_setup_owners(modal, retention, dir);
+    retention.cancel_setup();
+    previous_selection
+}
+
+pub(super) fn accept_random_map_setup_owners(
+    runtime: &mut crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
+    modal: &mut Option<crate::ui::skirmish_shell::RandomMapSetupModalState>,
+    retention: &mut RandomMapGenerationRetention,
+    dir: Option<&std::path::Path>,
+) -> Option<crate::map::rmg::RmgOptions> {
+    let crate::ui::skirmish_shell::AcceptOutcome::Commit(options) = modal.as_ref()?.accept() else {
+        return None;
+    };
+    runtime.remember_random_map_options(&options);
+
+    if retention.candidate.is_some() {
+        runtime.stage_generated_starts(retention.generated_header());
+    }
+    retention.accept_setup(RANDMAP_SED);
+    dismiss_random_map_setup_owners(modal, retention, dir);
+    Some(*options)
+}
+
+fn dialog_milestone(point: crate::map::rmg::build::GenerationPoint) -> Option<(u8, bool)> {
+    use crate::map::rmg::Stage;
+    use crate::map::rmg::build::GenerationPoint::{After, Initial};
+    Some(match point {
+        Initial => (50, true),
+        After(Stage::WaterFinalize) => (55, true),
+        After(Stage::Regions) => (65, false),
+        After(Stage::IslandPasses) => (70, true),
+        After(Stage::RecalcAfterTerrain) => (75, false),
+        After(Stage::RecalcAfterTiberium) => (80, true),
+        After(Stage::Hills) => (90, true),
+        After(Stage::Rocks) => (95, true),
+        _ => return None,
+    })
+}
+
+fn shown_export_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    home.and_then(|home| path.strip_prefix(home).ok())
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+impl App {
+
+    fn export_generated_map(
+        platform: &PlatformState,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        process_assets: &ProcessAssets,
+    ) -> Option<std::path::PathBuf> {
+        let generated = frontend.random_map_retention.candidate()?;
+        let modal = frontend
+            .skirmish_shell_state
+            .random_map_setup_modal
+            .as_ref();
+        let seed = modal.map_or(0, |modal| modal.options.seed_u16());
+
+        let preview = modal
+            .and_then(|modal| modal.generated_preview.as_ref())
+            .map(|image| crate::map::map_export::ExportPreview {
+                width: image.width,
+                height: image.height,
+                rgba: &image.rgba,
+            });
+        let players = generated.start_waypoints.len().max(2) as u32;
+        let text = crate::map::map_export::multiplayer_map_text(
+            &generated.map_file,
+            &format!("Random Map {seed}"),
+            2,
+            players,
+            preview,
+            frontend
+                .random_map_retention
+                .generated_header()
+                .preview_source_bounds()
+                .as_ref(),
+        );
+        let stem = format!("rmap{seed}");
+        match crate::app::map_library::keep_map(
+            platform,
+            renderer,
+            frontend,
+            process_assets,
+            &stem,
+            text.as_bytes(),
+        ) {
+            Ok(path) => {
+                log::info!("random map: exported {}", path.display());
+                Some(path)
+            }
+            Err(err) => {
+                log::warn!("random map: could not export {stem}: {err:#}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn random_map_dir(game_config: Option<&GameConfig>) -> Option<std::path::PathBuf> {
+        game_config
+            .map(|config| crate::map::source::random_map_dir(&config.paths.ra2_dir).to_path_buf())
+    }
+
+    pub(super) fn start_random_map_generation(
+        frontend: &mut FrontendState,
+        match_state: &mut MatchState,
+        process_assets: &mut ProcessAssets,
+        options: &crate::map::rmg::RmgOptions,
+        accept_on_finish: bool,
+    ) -> bool {
+
+        begin_random_map_generation_owners(
+            &mut frontend.multiplayer_shell_runtime,
+            &mut frontend.random_map_retention,
+            options,
+        );
+
+        let mode_file = frontend
+            .skirmish_shell_state
+            .selected_mode
+            .resolve(&frontend.skirmish_modes)
+            .map(|mode| mode.override_file.clone());
+        let map_storage_decision = frontend
+            .random_map_retention
+            .begin_map_storage_decision(options);
+        let (manager, mut native_rules, _) = process_assets.manager_and_rules_with_tile_cache();
+        let Some(asset_manager) = manager else {
+            return false;
+        };
+        let mode_rules = match crate::rules::retail_sources::select_mode_ini(
+            asset_manager,
+            mode_file.as_deref(),
+        ) {
+            Ok(mode) => mode,
+            Err(error) => {
+                log::warn!("Random-map preview mode unavailable: {error}");
+                return false;
+            }
+        };
+        if map_storage_decision.reinitialize
+            && let Some(owner) = native_rules.as_deref_mut()
+            && let Some(runtime) = match_state.sim_runtime.write_sim(SimWrite::Lifecycle)
+        {
+
+            runtime.simulation.retire_scenario_started();
+            if let Err(error) = crate::app::process_assets::transfer_outgoing_simulation_rules(
+                owner,
+                &mut runtime.simulation,
+            ) {
+                log::warn!("Random-map outgoing Rules transfer failed: {error}");
+                return false;
+            }
+        }
+        let Some(PreparedRandomMapGeneration {
+            theater,
+            terrain_rules,
+            preview_rules,
+            settings,
+            resolved_inputs,
+            blocks,
+            tech_types,
+            ares,
+            urban_catalog,
+        }) = prepare_random_map_generation(
+            asset_manager,
+            options,
+            RandomMapRulesPreparation::Generation {
+                owner: native_rules,
+                reinitialize: map_storage_decision.reinitialize,
+            },
+            mode_rules.as_ref(),
+        )
+        else {
+            return false;
+        };
+        let options = options.clone();
+        let shared_cell_dummy = process_assets.shared_cell_dummy.clone();
+
+        let objects = if ares {
+            RandomMapObjects {
+                tech_types,
+                ares,
+                urban: options.urban_areas.then(|| {
+                    (
+                        urban_catalog,
+                        crate::app::state::process_main_draws(&frontend.frontend_main_rng),
+                    )
+                }),
+            }
+        } else {
+            RandomMapObjects::tech(tech_types, ares)
+        };
+
+        match spawn_random_map_generation_worker(
+            options,
+            settings,
+            resolved_inputs,
+            blocks,
+            objects,
+            shared_cell_dummy,
+            map_storage_decision,
+        ) {
+            Ok(receiver) => {
+                frontend
+                    .random_map_retention
+                    .commit_map_storage_decision(map_storage_decision);
+                frontend.random_map_generation = Some(RandomMapGenerationJob {
+                    receiver,
+                    theater: Box::new(theater),
+                    terrain_rules: Box::new(terrain_rules),
+                    preview_rules,
+                    accept_on_finish,
+                });
+                true
+            }
+            Err(err) => {
+                log::warn!("random map: could not spawn the generator thread: {err}");
+                false
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn poll_random_map_generation(
+        frontend: &mut FrontendState,
+        sim_runtime: &mut crate::app::match_runtime::sim_host::SimHost,
+        process_assets: &mut ProcessAssets,
+    ) -> (bool, Option<ClientStep>) {
+        if frontend.random_map_generation.is_some()
+            && frontend
+                .skirmish_shell_state
+                .random_map_setup_modal
+                .is_none()
+        {
+
+            frontend.random_map_generation = None;
+            return (false, None);
+        }
+        let Some(job) = frontend.random_map_generation.as_ref() else {
+            return (false, None);
+        };
+        let run = match job.receiver.try_recv() {
+            Ok(RandomMapUpdate::Started) => return (false, None),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return (false, None),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                log::warn!("random map: the generator thread ended without a result");
+                frontend.random_map_generation = None;
+                if let Some(modal) = random_map_dialog(&mut frontend.skirmish_shell_state) {
+                    modal.fail_generate();
+                }
+                return (true, None);
+            }
+            Ok(RandomMapUpdate::Progress { percent, snapshot }) => {
+                let preview = snapshot.and_then(|snapshot| {
+                    let job = frontend.random_map_generation.take()?;
+                    let preview = Self::rasterise_map(
+                        &frontend.frontend_main_rng,
+                        process_assets,
+                        &job,
+                        &snapshot.map_file,
+                        &snapshot.start_waypoints,
+                    );
+                    frontend.random_map_generation = Some(job);
+                    preview
+                });
+                if let Some(modal) = random_map_dialog(&mut frontend.skirmish_shell_state) {
+
+                    modal.progress_percent = modal.progress_percent.max(percent);
+                    if let Some(preview) = preview {
+                        modal.show_progress_preview(preview);
+                    }
+                }
+                return (true, None);
+            }
+            Ok(RandomMapUpdate::Finished(run)) => run,
+        };
+        let job = frontend
+            .random_map_generation
+            .take()
+            .expect("checked present above");
+
+        let map = run.map();
+        let preview = Self::rasterise_map(
+            &frontend.frontend_main_rng,
+            process_assets,
+            &job,
+            &map.map_file,
+            &map.start_waypoints,
+        );
+        let accept = {
+            let resident_simulation = sim_runtime
+                .write_sim(SimWrite::Lifecycle)
+                .map(|runtime| &mut runtime.simulation);
+            match frontend
+                .skirmish_shell_state
+                .random_map_setup_modal
+                .as_mut()
+            {
+                Some(modal) => finish_random_map_generation_owners(
+                    resident_simulation,
+                    &mut frontend.multiplayer_shell_runtime,
+                    &mut frontend.random_map_retention,
+                    modal,
+                    *run,
+                    preview,
+                    job.accept_on_finish,
+                ),
+                None => false,
+            }
+        };
+
+        let leave = accept.then(|| {
+            ClientStep::Leave(
+                ShellSlideKind::RandomMap,
+                Box::new(|state: &mut AppState| {
+                    App::accept_random_map_setup(
+                        &state.platform,
+                        &state.renderer,
+                        &mut state.frontend,
+                        &mut state.match_state,
+                        &state.process_assets,
+                    )
+                }),
+            )
+        });
+        (true, leave)
+    }
+
+    pub(super) fn cancel_random_map_setup(
+        game_config: Option<&GameConfig>,
+        frontend: &mut FrontendState,
+    ) {
+        let dir = Self::random_map_dir(game_config);
+        frontend.random_map_generation = None;
+        let _ = cancel_random_map_setup_owners(
+            &mut frontend.multiplayer_shell_runtime,
+            &mut frontend.skirmish_shell_state.random_map_setup_modal,
+            &mut frontend.random_map_retention,
+            dir.as_deref(),
+        );
+        Self::show_choose_map_after_random_map(&mut frontend.skirmish_shell_state);
+    }
+
+    fn show_choose_map_after_random_map(skirmish_shell: &mut SkirmishShellState) {
+        let shell = skirmish_shell;
+        if shell.random_map_setup_modal.is_some() {
+            return;
+        }
+        if let Some(chooser) = shell.choose_map_modal.as_mut()
+            && chooser.message_box.is_none()
+        {
+            chooser.show();
+        }
+    }
+
+    pub(super) fn accept_random_map_setup(
+        platform: &PlatformState,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &mut MatchState,
+        process_assets: &ProcessAssets,
+    ) {
+        let dir = Self::random_map_dir(platform.game_config.as_ref());
+        let options = {
+            accept_random_map_setup_owners(
+                &mut frontend.multiplayer_shell_runtime,
+                &mut frontend.skirmish_shell_state.random_map_setup_modal,
+                &mut frontend.random_map_retention,
+                dir.as_deref(),
+            )
+        };
+        let Some(options) = options else {
+            return;
+        };
+        frontend.random_map_generation = None;
+        match Self::commit_random_map_setup(
+            platform,
+            renderer,
+            frontend,
+            match_state,
+            process_assets,
+            &options,
+        ) {
+            Ok(()) => {
+
+            }
+            Err(err) => {
+
+                frontend.random_map_retention.cancel_setup();
+                log::error!("random map: could not write {RANDMAP_SED}: {err}");
+                if let Some(chooser) = frontend.skirmish_shell_state.choose_map_modal.as_mut() {
+                    chooser.show_random_map_failure();
+                }
+            }
+        }
+        Self::show_choose_map_after_random_map(&mut frontend.skirmish_shell_state);
+    }
+
+    fn rasterise_map(
+        frontend_main_rng: &MainRng,
+        process_assets: &mut ProcessAssets,
+        job: &RandomMapGenerationJob,
+        map_file: &crate::map::map_file::MapFile,
+        start_waypoints: &[(u8, u16, u16)],
+    ) -> Option<crate::map::rmg::preview::PreviewImage> {
+        let mut main = crate::app::state::process_main_draws(frontend_main_rng);
+        let (manager, _, selector_cache) = process_assets.manager_and_rules_with_tile_cache();
+        rasterise_random_map(
+            map_file,
+            &crate::map::rmg::preview::marker_waypoints(start_waypoints),
+            RandomMapPreviewInputs {
+                theater: &job.theater,
+                terrain_rules: &job.terrain_rules,
+                preview_rules: job.preview_rules.as_ref(),
+            },
+            manager.map(|m| &*m),
+            &mut main,
+            selector_cache,
+        )
+    }
+
+    fn commit_random_map_setup(
+        platform: &PlatformState,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &mut MatchState,
+        process_assets: &ProcessAssets,
+        options: &crate::map::rmg::RmgOptions,
+    ) -> anyhow::Result<()> {
+        let dir = Self::random_map_dir(platform.game_config.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("no game config; cannot locate JIM's Maps folder"))?;
+        let ares = process_assets.reads_ares_way();
+        crate::util::file_system::create_dir_all(&dir)?;
+        crate::util::file_system::write(dir.join(RANDMAP_SED), options.to_sed_bytes(ares))?;
+
+        let display = if options.description.is_empty() {
+            process_assets.csf_label(RANDOM_MAP_DESCRIPTION_KEY, RANDOM_MAP_DESCRIPTION_FALLBACK)
+        } else {
+            options.description.display_text()
+        };
+
+        let chooser_layout =
+            crate::app::frontend::shell_layout::choose_map_layout(renderer, frontend);
+        let Some(modal) = frontend.skirmish_shell_state.choose_map_modal.as_mut() else {
+            return Ok(());
+        };
+
+        let index = {
+            let mut records = frontend.scenario_catalog.records_mut();
+            modal.create_random_map(
+                &mut records,
+                &frontend.skirmish_modes,
+                &display,
+                options.num_players,
+                &chooser_layout,
+            )
+        };
+        let mode = modal.selected_mode;
+        let _ = modal;
+        if let Some(index) = index {
+            let selection = crate::ui::skirmish_shell::ChooseMapSelection {
+                mode,
+                record_index: Some(index),
+            };
+
+            if Self::prompt_choose_map_eject(
+                &platform.window,
+                frontend,
+                &match_state.session,
+                selection,
+            ) {
+                return Ok(());
+            }
+            Self::commit_choose_map_use(
+                platform.game_config.as_ref(),
+                frontend,
+                match_state,
+                process_assets,
+                selection,
+            );
+        }
+        Ok(())
+    }
+
+    fn random_map_pointer(
+        window: &crate::app::state::PlatformWindow,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &MatchState,
+        process_assets: &ProcessAssets,
+        sfx_player: &mut Option<SfxPlayer>,
+        at: Pointer,
+    ) -> Option<crate::ui::skirmish_shell::RandomMapSetupControl> {
+        let layout = random_map_setup_layout(renderer, frontend);
+        let (x, y) = match_state.input.cursor_px();
+        let modal = frontend
+            .skirmish_shell_state
+            .random_map_setup_modal
+            .as_mut()?;
+        let (cues, activated) = crate::ui::skirmish_shell::random_map_page::pointer(
+            &mut frontend.shell_controller,
+            modal,
+            &layout,
+            at,
+            x,
+            y,
+        );
+        Self::play_cues(frontend, match_state, process_assets, sfx_player, cues);
+        window.request_redraw();
+        activated
+    }
+
+    pub(super) fn handle_random_map_setup_mouse_down(
+        window: &crate::app::state::PlatformWindow,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &MatchState,
+        process_assets: &ProcessAssets,
+        sfx_player: &mut Option<SfxPlayer>,
+    ) -> bool {
+        use crate::app::frontend::preview_zoom;
+        let preview = preview_zoom::over_box(
+            &frontend.shell_controller,
+            &match_state.input,
+            crate::ui::skirmish_shell::random_map_page::DIALOG,
+        );
+
+        let modal = frontend
+            .skirmish_shell_state
+            .random_map_setup_modal
+            .as_ref();
+        let resting = modal.is_some_and(|modal| {
+            !modal.generating && frontend.shell_controller.gui().popup().is_none()
+        });
+        if !(resting && preview_zoom::press_on_box(frontend, &match_state.input, preview)) {
+            Self::random_map_pointer(
+                window,
+                renderer,
+                frontend,
+                match_state,
+                process_assets,
+                sfx_player,
+                Pointer::Down,
+            );
+        }
+        true
+    }
+
+    pub(super) fn handle_random_map_setup_mouse_move(
+        window: &crate::app::state::PlatformWindow,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &MatchState,
+        process_assets: &ProcessAssets,
+        sfx_player: &mut Option<SfxPlayer>,
+    ) {
+        Self::random_map_pointer(
+            window,
+            renderer,
+            frontend,
+            match_state,
+            process_assets,
+            sfx_player,
+            Pointer::Move,
+        );
+        Self::update_random_map_status_help(window, frontend, process_assets);
+    }
+
+    fn update_random_map_status_help(
+        window: &crate::app::state::PlatformWindow,
+        frontend: &mut FrontendState,
+        process_assets: &ProcessAssets,
+    ) {
+        use crate::ui::skirmish_shell::random_map_page;
+        let controller = &frontend.shell_controller;
+        let shell = &frontend.skirmish_shell_state;
+        let Some(modal) = shell.random_map_setup_modal.as_ref() else {
+            return;
+        };
+        if random_map_page::holding(controller, modal) {
+            return;
+        }
+        let help = (controller.top_id() == Some(random_map_page::DIALOG))
+            .then(|| crate::ui::shell::page::hovered_key(controller.gui()))
+            .flatten()
+
+            .filter(|key| !key.is_empty())
+            .map(|key| process_assets.csf_label(key, ""))
+            .unwrap_or_default();
+        if let Some(setup) = random_map_dialog(&mut frontend.skirmish_shell_state)
+            && setup
+                .statics
+                .hover(&help, crate::util::time::Instant::now())
+        {
+            window.request_redraw();
+        }
+    }
+
+    #[must_use]
+    pub(super) fn handle_random_map_setup_mouse_up(
+        platform: &PlatformState,
+        renderer: &RendererState,
+        frontend: &mut FrontendState,
+        match_state: &mut MatchState,
+        process_assets: &mut ProcessAssets,
+        sfx_player: &mut Option<SfxPlayer>,
+    ) -> Vec<ClientStep> {
+        use crate::ui::skirmish_shell::RandomMapSetupControl as Control;
+
+        let shell = &frontend.skirmish_shell_state;
+        let Some(modal) = shell.random_map_setup_modal.as_ref() else {
+            return Vec::new();
+        };
+
+        let held =
+            crate::ui::skirmish_shell::random_map_page::holding(&frontend.shell_controller, modal);
+        let released = Self::random_map_pointer(
+            &platform.window,
+            renderer,
+            frontend,
+            match_state,
+            process_assets,
+            sfx_player,
+            Pointer::Up,
+        );
+        if held {
+            Self::update_random_map_status_help(&platform.window, frontend, process_assets);
+        }
+        let Some(released) = released else {
+            return Vec::new();
+        };
+
+        let settings = process_assets
+            .manager()
+            .map(crate::map::rmg::RmgSettings::load)
+            .unwrap_or_default();
+        let description =
+            process_assets.csf_label(RANDOM_MAP_DESCRIPTION_KEY, RANDOM_MAP_DESCRIPTION_FALLBACK);
+
+        let preset_dir = Self::random_map_dir(platform.game_config.as_ref());
+        let Some(modal) = frontend
+            .skirmish_shell_state
+            .random_map_setup_modal
+            .as_mut()
+        else {
+            return Vec::new();
+        };
+
+        let mut close_setup = false;
+
+        let mut generate_requested = false;
+        let mut accept_requested = false;
+        let mut open_browser: Option<SavedSeedMode> = None;
+        let mut export_requested = false;
+        let mut main = crate::ui::skirmish_shell::MainRngRanged(
+            crate::app::state::process_main_draws(&frontend.frontend_main_rng),
+        );
+        match released {
+            Control::Randomize0x621 => {
+                modal.randomize_options(&settings, &mut main, &description);
+            }
+            Control::AdvancedToggle => {
+                modal.toggle_advanced();
+            }
+
+            Control::Advanced(_) | Control::AdvancedScrollbar => {}
+            Control::ExportMap => export_requested = modal.is_enabled(Control::ExportMap),
+            Control::FairStartsToggle => modal.toggle_fair_starts(),
+            Control::PresetCycle => modal.cycle_preset(),
+
+            Control::ExtrasRow(row) => {
+                use crate::ui::skirmish_shell::{ExtrasAction, ExtrasOutcome};
+                const NO_CLIPBOARD: (&str, &str) = (
+                    "JIM:RandomMapExtraClipboardFailed",
+                    "The clipboard could not be reached",
+                );
+
+                let mut regenerate = false;
+                modal.extras_note = match modal.release_extras_row(row) {
+                    Some(ExtrasOutcome::Tool(ExtrasAction::CopyCode)) => Some(
+                        if crate::app::os_clipboard::set_text(&modal.options.share_code(modal.ares))
+                        {
+                            ("JIM:RandomMapExtraCodeCopied", "Code copied")
+                        } else {
+                            NO_CLIPBOARD
+                        },
+                    ),
+                    Some(ExtrasOutcome::Tool(ExtrasAction::PasteCode)) => {
+                        use crate::map::rmg::options::ShareVersion;
+                        Some(match crate::app::os_clipboard::text() {
+                            Some(text) => match modal.adopt_share_code(&text) {
+                                Some(made_by) => {
+                                    regenerate = true;
+                                    let this = ShareVersion::this_build();
+                                    if made_by == this {
+                                        ("JIM:RandomMapExtraCodeTaken", "Code read")
+                                    } else {
+
+                                        log::info!(
+                                            "Map code from JIMAO {made_by}; this is {this}"
+                                        );
+                                        (
+                                            "JIM:RandomMapExtraCodeOtherVersion",
+                                            "Code read. It is from another JIMAO version, so the map may differ",
+                                        )
+                                    }
+                                }
+                                None => (
+                                    "JIM:RandomMapExtraCodeBad",
+                                    "The clipboard holds no map code",
+                                ),
+                            },
+                            None => NO_CLIPBOARD,
+                        })
+                    }
+                    Some(ExtrasOutcome::Tool(ExtrasAction::SavePreset)) => {
+                        let slot = modal.save_custom_preset();
+                        let saved = preset_dir.as_deref().is_some_and(|dir| {
+                            save_custom_preset(dir, slot, &modal.options, modal.ares)
+                        });
+                        Some(if saved {
+                            (
+                                "JIM:RandomMapExtraPresetSaved",
+                                "Saved: the Presets button now offers it",
+                            )
+                        } else {
+                            (
+                                "JIM:RandomMapExtraPresetFailed",
+                                "The preset is kept until you leave, but its file could not be written",
+                            )
+                        })
+                    }
+
+                    Some(ExtrasOutcome::Tool(ExtrasAction::PreviousMap)) => None,
+                    Some(ExtrasOutcome::Regenerate) => {
+                        regenerate = true;
+                        None
+                    }
+                    None => None,
+                };
+                if regenerate {
+                    modal.begin_generate();
+                    generate_requested = true;
+                }
+            }
+            Control::Generate0x620 => {
+                modal.extras_note = None;
+                modal.reroll_derived_for_generate(&settings, &mut main);
+                modal.begin_generate();
+                generate_requested = true;
+            }
+            Control::Ok0x6c5 => {
+
+                if matches!(
+                    modal.accept(),
+                    crate::ui::skirmish_shell::AcceptOutcome::NeedsGenerate
+                ) {
+                    modal.reroll_derived_for_generate(&settings, &mut main);
+                    modal.begin_generate();
+                    generate_requested = true;
+                }
+                accept_requested = true;
+            }
+            Control::Cancel0x5c0 => {
+
+                close_setup = true;
+            }
+            Control::Load0x6c2 => open_browser = Some(SavedSeedMode::Load),
+            Control::Save0x6c3 => open_browser = Some(SavedSeedMode::Save),
+            Control::Delete0x6c4 => open_browser = Some(SavedSeedMode::Delete),
+
+            Control::UrbanAreas5000 => modal.toggle_urban_areas(),
+
+            Control::MapType0x405
+            | Control::Time0x3ea
+            | Control::Theater0x407
+            | Control::Size0x406
+            | Control::Resources0x408
+            | Control::Players0x3eb => {}
+        }
+
+        if let Some(mode) = open_browser {
+            Self::open_saved_seed_browser(
+                platform.game_config.as_ref(),
+                renderer,
+                frontend,
+                process_assets,
+                mode,
+            );
+            return Vec::new();
+        }
+        if export_requested {
+
+            let exported = Self::export_generated_map(platform, renderer, frontend, process_assets);
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(std::path::PathBuf::from);
+            if let Some(modal) = random_map_dialog(&mut frontend.skirmish_shell_state) {
+                modal.exported = exported.is_some();
+                modal.exported_to = exported
+                    .as_deref()
+                    .map(|path| shown_export_path(path, home.as_deref()));
+                modal.extras_note = exported
+                    .is_none()
+                    .then_some(("JIM:RandomMapExportFailed", "The map could not be saved"));
+            }
+            return Vec::new();
+        }
+        if generate_requested {
+
+            let options = random_map_dialog(&mut frontend.skirmish_shell_state).map(|modal| {
+                modal.options.description = description.into();
+                modal.options.clone()
+            });
+            let started = options.is_some_and(|options| {
+                Self::start_random_map_generation(
+                    frontend,
+                    match_state,
+                    process_assets,
+                    &options,
+                    accept_requested,
+                )
+            });
+            if !started {
+
+                log::warn!("random map: could not start generation for the configured options");
+                if let Some(modal) = random_map_dialog(&mut frontend.skirmish_shell_state) {
+                    modal.fail_generate();
+                }
+            }
+
+            return Vec::new();
+        }
+
+        let slide = ShellSlideKind::RandomMap;
+        let mut leaves = Vec::new();
+        if accept_requested {
+            leaves.push(ClientStep::Leave(
+                slide,
+                Box::new(|state: &mut AppState| {
+                    App::accept_random_map_setup(
+                        &state.platform,
+                        &state.renderer,
+                        &mut state.frontend,
+                        &mut state.match_state,
+                        &state.process_assets,
+                    )
+                }),
+            ));
+        }
+        if close_setup {
+            leaves.push(ClientStep::Leave(
+                slide,
+                Box::new(|state: &mut AppState| {
+                    App::cancel_random_map_setup(
+                        state.platform.game_config.as_ref(),
+                        &mut state.frontend,
+                    )
+                }),
+            ));
+        }
+        leaves
+    }
+}
+
+#[cfg(all(test, tests_app))]
+#[path = "shell_random_map_terrain_preview_tests.rs"]
+mod terrain_preview_tests;
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exported_map_is_shown_from_the_home_folder() {
+        let home = std::path::Path::new("home").join("player");
+        let kept = home.join("AppData").join("rmap7.map");
+        assert_eq!(
+            shown_export_path(&kept, Some(&home)),
+            std::path::Path::new("AppData")
+                .join("rmap7.map")
+                .display()
+                .to_string()
+        );
+        let elsewhere = std::path::Path::new("maps").join("rmap7.map");
+        assert_eq!(
+            shown_export_path(&elsewhere, Some(&home)),
+            elsewhere.display().to_string()
+        );
+        assert_eq!(shown_export_path(&kept, None), kept.display().to_string());
+    }
+
+    #[test]
+    fn a_skirmish_rematch_reuses_the_retained_random_map_starts() {
+        let mut staging = crate::map::preview::ScenarioStartStaging {
+            width: 400,
+            height: 200,
+            count: 4,
+            ..Default::default()
+        };
+        for slot in 0..4 {
+            staging.cells[slot] = (slot as i16 + 10, 20);
+        }
+        let rematch = AcceptedRmgStartStaging::from_retained_staging(&staging, Some("randmap.sed"))
+            .expect("random map rematch staging");
+        let table = rematch.waypoint_table_for_admission();
+        assert_eq!(table.len(), 4);
+        assert_eq!((table[&3].rx, table[&3].ry), (13, 20));
+
+        assert!(
+            AcceptedRmgStartStaging::from_retained_staging(&staging, Some("large500.yrm"))
+                .is_none()
+        );
+        let empty = crate::map::preview::ScenarioStartStaging::default();
+        assert!(
+            AcceptedRmgStartStaging::from_retained_staging(&empty, Some(RANDMAP_SED)).is_none()
+        );
+    }
+
+    #[test]
+    fn generated_digest_covers_retained_powerups_without_mutating_rules() {
+        let Some((_, mut assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
+            return;
+        };
+        let mut owner =
+            crate::rules::process_owner::NativeRulesProcessOwner::from_cold_start_sources(
+                crate::rules::ini_parser::IniFile::from_str("[Animations]\n0=BASE\n"),
+                None,
+                crate::rules::ini_parser::IniFile::empty(),
+                std::sync::Arc::default(),
+                std::sync::Arc::default(),
+            )
+            .unwrap();
+        let options = crate::map::rmg::RmgOptions::default();
+        let original = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::ReadOnly(Some(&owner)),
+            None,
+        )
+        .unwrap()
+        .multiplayer_digest();
+        let network_original = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::NetworkAgreement(Some(&owner)),
+            None,
+        )
+        .unwrap()
+        .multiplayer_digest();
+        owner
+            .load_scenario(
+                crate::rules::process_owner::NativeScenarioRulesPrefix::NonCampaign(None),
+                &crate::rules::ini_parser::IniFile::from_str(
+                    "[Animations]\n0=HISTORY\n[Powerups]\nMoney=7,HISTORY,yes,125\n",
+                ),
+            )
+            .unwrap();
+        let live = owner.saved_scenario_rules().unwrap().powerups().clone();
+        let after_history = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::ReadOnly(Some(&owner)),
+            None,
+        )
+        .unwrap()
+        .multiplayer_digest();
+        assert_ne!(
+            original, after_history,
+            "same sources do not erase Powerups history"
+        );
+        let network_after_history = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::NetworkAgreement(Some(&owner)),
+            None,
+        )
+        .unwrap()
+        .multiplayer_digest();
+        assert_eq!(network_original, network_after_history);
+        assert_eq!(owner.saved_scenario_rules().unwrap().powerups(), &live);
+        assert!(owner.prepared_random_map_rules().is_none());
+        let generated = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::NetworkGeneration(Some(&mut owner)),
+            None,
+        )
+        .unwrap()
+        .multiplayer_digest();
+        assert_eq!(generated, network_original);
+    }
+
+    #[test]
+    #[ignore = "slow; CI runs it"]
+    fn network_generated_seed_keeps_a_complete_admissible_start_table() {
+        let Some((retail_dir, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+            return;
+        };
+        let mut assets = crate::assets::asset_manager::AssetManager::new(
+            &retail_dir,
+            crate::assets::asset_manager::MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap();
+        let audio = crate::rules::audio_sources::AudioDefinitions::select(&assets);
+        let rules = crate::rules::retail_sources::load_startup_rules(
+            &assets,
+            std::sync::Arc::clone(audio.sounds()),
+            std::sync::Arc::clone(audio.eva()),
+        )
+        .unwrap();
+        let options = crate::map::rmg::RmgOptions {
+            seed: 26702,
+            num_players: 2,
+            region_size: 46,
+            ruggedness: 76,
+            accessibility: 84,
+            water_amount: 21,
+            tiberium: 20,
+            tiberium_layout: 90,
+            vegetation: 62,
+            urban_presence: 2,
+            urban_enabled: false,
+            fair_starts: false,
+            ..Default::default()
+        };
+        let prepared = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::ReadOnly(Some(&rules)),
+            None,
+        )
+        .unwrap();
+        let run = crate::map::rmg::build::generate_map(
+            &options,
+            &prepared.settings,
+            &prepared.resolved_inputs,
+            &prepared.blocks,
+            &crate::map::rmg::build::GenerationObjects::tech(&prepared.tech_types, prepared.ares),
+        );
+        let generated = run.map();
+        let staging = crate::app::loading::composition::scenario_start_staging(
+            &generated.map_file,
+            &generated.start_waypoints,
+        );
+        assert!(
+            crate::app::shell_network_setup::maps::checked_staging(
+                &staging.to_w_text(),
+                options.num_players,
+            )
+            .is_ok(),
+            "{staging:?}; starts={:?}; unfilled={}",
+            generated.start_waypoints,
+            generated.unfilled_start_slots,
+        );
+    }
+
+    #[test]
+    #[ignore = "slow; CI runs it"]
+    fn a_preview_too_large_to_send_is_written_halved() {
+        let dir = crate::map::source::test_support::TestDirectory::new("colossal-preview");
+        let (width, height) = (1008u32, 512u32);
+
+        let rgba = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                [(37, 11), (53, 7), (29, 3)]
+                    .map(|(a, b)| ((x * a + y * b) % 176) as u8)
+                    .into_iter()
+                    .chain([0xFF])
+            })
+            .collect();
+        let preview = crate::map::rmg::preview::PreviewImage {
+            width,
+            height,
+            rgba,
+        };
+        write_random_map_preview_to_dir(Some(dir.path()), &preview);
+        let bytes = std::fs::read(dir.path().join(RANDMAP_PREVIEW)).unwrap();
+        assert!(bytes.len() <= crate::map::source::TransferResource::Preview.limit());
+        let pcx = crate::assets::pcx_file::PcxFile::from_bytes(&bytes).unwrap();
+        assert_eq!((pcx.width, pcx.height), (504, 256));
+
+        let small = preview.halved().halved();
+        write_random_map_preview_to_dir(Some(dir.path()), &small);
+        let bytes = std::fs::read(dir.path().join(RANDMAP_PREVIEW)).unwrap();
+        let pcx = crate::assets::pcx_file::PcxFile::from_bytes(&bytes).unwrap();
+        assert_eq!((pcx.width, pcx.height), (252, 128));
+    }
+
+    #[test]
+    fn gsi_04_12_preview_file_is_teardown_owned_and_precedes_accepted_commit() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let profile = std::env::temp_dir().join(format!(
+            "jimao-rmg-teardown-{}-{unique}",
+            std::process::id()
+        ));
+
+        let base = profile.join("Maps");
+        let img_path = base.join(RANDMAP_PREVIEW);
+        let sed_path = base.join(RANDMAP_SED);
+        let options = crate::map::rmg::RmgOptions {
+            seed: 0x412,
+            ..Default::default()
+        };
+        let preview = crate::map::rmg::preview::PreviewImage {
+            width: 1,
+            height: 1,
+            rgba: vec![0x12, 0x34, 0x56, 0xFF],
+        };
+        let mut runtime =
+            crate::app::frontend::skirmish_session::MultiplayerShellRuntime::initialize(
+                0x0412_959B,
+                &mut crate::app::process_assets::ProcessAssets::new(
+                    crate::assets::asset_manager::MediaArchiveMode::STOCK_DIGITAL,
+                    false,
+                ),
+                None,
+                None,
+                None,
+                crate::app::frontend::skirmish_session::skirmish_global_defaults(
+                    &crate::ui::skirmish_shell::SkirmishShellState::default(),
+                ),
+            );
+        let mut retention = RandomMapGenerationRetention::default();
+        retention.finish_generation(generated_preview(0x412, 10));
+        let mut modal = Some(crate::ui::skirmish_shell::RandomMapSetupModalState::open(
+            options, None, false,
+        ));
+        modal
+            .as_mut()
+            .expect("accepted modal")
+            .finish_generate(Some(preview.clone()));
+
+        assert!(!img_path.exists());
+        let committed =
+            accept_random_map_setup_owners(&mut runtime, &mut modal, &mut retention, Some(&base))
+                .expect("generated modal accepts");
+        assert!(img_path.exists(), "common teardown must publish .img first");
+
+        let accepted_staging = runtime.start_staging();
+        assert_eq!(
+            accepted_staging.defined_cells().collect::<Vec<_>>(),
+            vec![(0, (10, 20))]
+        );
+        assert!(!sed_path.exists(), ".SED cannot precede common teardown");
+        std::fs::write(&sed_path, committed.to_sed_bytes(false)).expect("write accepted seed");
+        assert!(sed_path.exists());
+
+        std::fs::remove_file(&sed_path).expect("remove accepted seed fixture");
+        let mut cancel_retention = RandomMapGenerationRetention::default();
+        cancel_retention.finish_generation(generated_preview(0x413, 12));
+        let mut cancel_modal = Some(crate::ui::skirmish_shell::RandomMapSetupModalState::open(
+            crate::map::rmg::RmgOptions {
+                seed: 0x413,
+                ..Default::default()
+            },
+            None,
+            false,
+        ));
+        cancel_modal
+            .as_mut()
+            .expect("cancel modal")
+            .finish_generate(Some(preview));
+        let _ = cancel_random_map_setup_owners(
+            &mut runtime,
+            &mut cancel_modal,
+            &mut cancel_retention,
+            Some(&base),
+        );
+        assert!(img_path.exists());
+        assert!(!sed_path.exists());
+        assert_eq!(
+            runtime.start_staging(),
+            accepted_staging,
+            "a cancelled Generate leaves the 'W' staging on the accepted map"
+        );
+
+        std::fs::remove_file(&img_path).expect("remove preview fixture");
+        std::fs::remove_dir(&base).expect("remove teardown fixture directory");
+        std::fs::remove_dir(&profile).expect("remove teardown profile directory");
+    }
+
+    #[test]
+    fn six_preview_boundaries_cover_the_originals_eight_redraws() {
+        use crate::map::rmg::STAGE_ORDER;
+        use crate::map::rmg::build::GenerationPoint;
+
+        let drawn: Vec<GenerationPoint> = std::iter::once(GenerationPoint::Initial)
+            .chain(
+                STAGE_ORDER
+                    .iter()
+                    .map(|stage| GenerationPoint::After(*stage)),
+            )
+            .filter(|point| dialog_milestone(*point).is_some_and(|(_, redraw)| redraw))
+            .collect();
+
+        assert_eq!(drawn.len(), 6, "{drawn:?}");
+        assert_eq!(drawn[0], GenerationPoint::Initial);
+
+        assert_eq!(
+            drawn[5],
+            GenerationPoint::After(crate::map::rmg::Stage::Rocks)
+        );
+    }
+
+    fn apply_storage_decision_for_test(
+        retention: &mut RandomMapGenerationRetention,
+        options: &crate::map::rmg::RmgOptions,
+        process_dummy: &crate::map::resolved_terrain::SharedCellDummy,
+    ) -> bool {
+        let decision = retention.begin_map_storage_decision(options);
+        decision.apply_resize_to(process_dummy);
+        retention.commit_map_storage_decision(decision);
+        decision.reinitialize
+    }
+
+    #[test]
+    fn gsi_04_01_rmg_resize_predicate_matches_cached_native_tuple() {
+        let mut retention = RandomMapGenerationRetention::default();
+        let process_dummy = crate::map::resolved_terrain::SharedCellDummy::fresh();
+        process_dummy.set_level_slope(-7, 11);
+        process_dummy.stamp_coord(7, 9);
+        let options = crate::map::rmg::RmgOptions::default();
+
+        retention.begin_generation();
+        assert!(apply_storage_decision_for_test(
+            &mut retention,
+            &options,
+            &process_dummy
+        ));
+        assert_eq!(
+            process_dummy.snapshot(),
+            crate::map::resolved_terrain::SharedCellDummySnapshot {
+                coord: (0, 0),
+                level: 0,
+                slope_type: 0,
+                bridge_flags_0x1180: 0,
+            }
+        );
+
+        process_dummy.set_level_slope(-3, 5);
+        process_dummy.stamp_coord(12, -4);
+        let expected = process_dummy.snapshot();
+        let mut same_storage = options.clone();
+        same_storage.seed = 0x401;
+        same_storage.map_type = 4;
+        same_storage.resources = 3;
+        retention.begin_generation();
+        assert!(!apply_storage_decision_for_test(
+            &mut retention,
+            &same_storage,
+            &process_dummy
+        ));
+        assert_eq!(
+            process_dummy.snapshot(),
+            expected,
+            "repeated Generate in one open dialog reuses the cached RMG map storage"
+        );
+
+        type OptionsChange = fn(&mut crate::map::rmg::RmgOptions);
+        let changes: [(&str, OptionsChange); 4] = [
+            ("theater", |changed| changed.theater = 1),
+            ("num_players", |changed| changed.num_players = 3),
+            ("width", |changed| changed.width = 1),
+            ("height", |changed| changed.height = 1),
+        ];
+        for (field, change) in changes {
+            let mut isolated_retention = RandomMapGenerationRetention::default();
+            let isolated_dummy = crate::map::resolved_terrain::SharedCellDummy::fresh();
+            assert!(apply_storage_decision_for_test(
+                &mut isolated_retention,
+                &options,
+                &isolated_dummy
+            ));
+            isolated_dummy.set_level_slope(-6, 9);
+            isolated_dummy.stamp_coord(8, -10);
+            let mut changed = options.clone();
+            change(&mut changed);
+            assert_ne!(
+                RandomMapStorageKey::from_options(&changed),
+                RandomMapStorageKey::from_options(&options),
+                "{field} fixture must remain distinct after native normalization"
+            );
+            assert!(apply_storage_decision_for_test(
+                &mut isolated_retention,
+                &changed,
+                &isolated_dummy
+            ));
+            assert_eq!(
+                isolated_dummy.snapshot(),
+                crate::map::resolved_terrain::SharedCellDummySnapshot {
+                    coord: (0, 0),
+                    level: 0,
+                    slope_type: 0,
+                    bridge_flags_0x1180: 0,
+                }
+            );
+        }
+
+        let mut failed_attempt = options.clone();
+        failed_attempt.width = 1;
+        assert!(
+            retention
+                .begin_map_storage_decision(&failed_attempt)
+                .reinitialize
+        );
+        assert!(
+            retention.map_storage_decision(&options).reinitialize,
+            "a failed miss cannot reuse the previous key against a partially rebuilt registry"
+        );
+    }
+
+    #[test]
+    fn gsi_04_01_rmg_dialog_teardown_destroys_cached_storage_on_ok_and_cancel() {
+        let options = crate::map::rmg::RmgOptions::default();
+
+        for accepted in [true, false] {
+            let close_path = if accepted { "OK" } else { "Cancel" };
+            let mut retention = RandomMapGenerationRetention::default();
+            let process_dummy = crate::map::resolved_terrain::SharedCellDummy::fresh();
+
+            retention.begin_generation();
+            assert!(apply_storage_decision_for_test(
+                &mut retention,
+                &options,
+                &process_dummy
+            ));
+            retention.finish_generation(generated_preview(0x401, 10));
+            if accepted {
+                retention.accept_setup(RANDMAP_SED);
+            } else {
+                retention.cancel_setup();
+            }
+
+            retention.destroy_map_storage();
+
+            process_dummy.set_level_slope(-4, 7);
+            process_dummy.stamp_coord(13, -9);
+            retention.begin_generation();
+            assert!(
+                apply_storage_decision_for_test(&mut retention, &options, &process_dummy),
+                "the first Generate after {close_path} must allocate fresh RMG map storage"
+            );
+            assert_eq!(
+                process_dummy.snapshot(),
+                crate::map::resolved_terrain::SharedCellDummySnapshot {
+                    coord: (0, 0),
+                    level: 0,
+                    slope_type: 0,
+                    bridge_flags_0x1180: 0,
+                },
+                "the first Generate after {close_path} must run MapClass::Resize"
+            );
+        }
+    }
+
+    #[test]
+    fn gsi_04_01_rmg_preview_resolution_does_not_reconstruct_dummy() {
+        let process_dummy = crate::map::resolved_terrain::SharedCellDummy::fresh();
+        process_dummy.set_level_slope(-3, 5);
+        process_dummy.stamp_coord(12, -4);
+        let expected = process_dummy.snapshot();
+        let map = generated_preview(11, 10).map_file;
+        let frontend_main_rng = crate::sim::rng::MainRng::new(0x0401_599D);
+        let mut selector_cache =
+            crate::map::tile_variant_selector::TileVariantSelectorCache::default();
+        for _ in 0..6 {
+            let mut main = crate::app::state::process_main_draws(&frontend_main_rng);
+            let preview_grid = build_random_map_preview_grid(
+                &map,
+                None,
+                None,
+                None,
+                &mut main,
+                &mut selector_cache,
+            );
+            assert!(
+                !preview_grid
+                    .shared_cell_dummy()
+                    .same_identity(&process_dummy)
+            );
+            assert_eq!(
+                process_dummy.snapshot(),
+                expected,
+                "preview rasterization must not run another MapClass Resize"
+            );
+        }
+    }
+
+    #[test]
+    fn accepting_an_offline_random_map_retains_the_last_start() {
+        let mut generated = generated_preview(0x501, 10);
+        generated.start_waypoints = (0..120_u8)
+            .map(|slot| (slot, 20 + u16::from(slot), 20))
+            .collect();
+        let mut retention = RandomMapGenerationRetention::default();
+        retention.finish_generation(generated);
+        retention.accept_setup("RandMap.Sed");
+        let starts = retention
+            .take_acceptance_for_loading(Some("RandMap.Sed"))
+            .unwrap()
+            .start_staging
+            .into_waypoint_table();
+        assert_eq!(starts.len(), 120);
+        assert_eq!((starts[&119].rx, starts[&119].ry), (139, 20));
+    }
+
+    #[test]
+    fn every_generate_records_the_start_header_and_cancel_keeps_it() {
+        let mut retention = RandomMapGenerationRetention::default();
+        assert_eq!(retention.generated_header().count, 0, "before any Generate");
+        retention.finish_generation(generated_preview(0x501, 10));
+        let header = retention.generated_header();
+        assert_eq!(header.count, 1);
+        assert_eq!(header.cells[0], (10, 20));
+        retention.cancel_setup();
+        assert_eq!(
+            retention.generated_header(),
+            header,
+            "0x0058B820's globals outlive Cancel"
+        );
+    }
+
+    fn generated_preview(seed: i32, start_x: u16) -> crate::map::rmg::GeneratedMap {
+        let options = crate::map::rmg::RmgOptions {
+            seed,
+            ..Default::default()
+        };
+        crate::map::rmg::GeneratedMap {
+            map_file: crate::map::rmg::emit::empty_map_file(&options, 32, 32),
+            construction_trace: crate::map::rmg::RmgConstructionTrace::default(),
+            start_waypoints: vec![(0, start_x, 20)],
+            stages_run: Vec::new(),
+            unfilled_start_slots: 0,
+            fairness: None,
+        }
+    }
+
+    fn complete_process_preview(
+        retention: &mut RandomMapGenerationRetention,
+        resident: Option<&mut crate::sim::world::Simulation>,
+        seed: u16,
+    ) -> crate::sim::rng::SimRngLogicalState {
+        let mut rng = crate::map::rmg::RmgRng::new(seed);
+        for _ in 0..353 {
+            let _ = rng.next_u32();
+        }
+        let expected =
+            crate::sim::rng::SimRng::from_mapgen_continuation(rng.clone().into_continuation())
+                .logical_state();
+        let run = crate::map::rmg::GeneratedMapRun::from_parts_for_test(
+            generated_preview(i32::from(seed), 10),
+            rng.into_continuation(),
+        );
+        let options = crate::map::rmg::RmgOptions {
+            seed: i32::from(seed),
+            ..Default::default()
+        };
+        let mut modal =
+            crate::ui::skirmish_shell::RandomMapSetupModalState::open(options, None, false);
+        modal.begin_generate();
+        let mut runtime =
+            crate::app::frontend::skirmish_session::MultiplayerShellRuntime::initialize(
+                0x52FC_594C,
+                &mut crate::app::process_assets::ProcessAssets::new(
+                    crate::assets::asset_manager::MediaArchiveMode::STOCK_DIGITAL,
+                    false,
+                ),
+                None,
+                None,
+                None,
+                crate::app::frontend::skirmish_session::skirmish_global_defaults(
+                    &crate::ui::skirmish_shell::SkirmishShellState::default(),
+                ),
+            );
+        assert!(!finish_random_map_generation_owners(
+            resident,
+            &mut runtime,
+            retention,
+            &mut modal,
+            run,
+            None,
+            false,
+        ));
+        assert_eq!(
+            retention
+                .candidate()
+                .expect("completed preview retained")
+                .start_waypoints,
+            [(0, 10, 20)],
+        );
+        expected
+    }
+
+    #[test]
+    fn completed_preview_publishes_only_mapgen_to_resident_simulation() {
+        let mut simulation = crate::sim::world::Simulation::from_descriptor(
+            &crate::sim::scenario_session::ScenarioDescriptor {
+                seed: 0x52FC_1000,
+                ..Default::default()
+            },
+        );
+        let before = simulation.rng_state();
+        let mut retention = RandomMapGenerationRetention::default();
+        let expected = complete_process_preview(&mut retention, Some(&mut simulation), 0xBEEF);
+        let after = simulation.rng_state();
+
+        assert_eq!(after.mapgen, expected);
+        assert_ne!(after.mapgen, before.mapgen);
+        assert_eq!(after.scenario, before.scenario);
+        assert_eq!(after.main, before.main);
+        assert!(retention.pending_process_mapgen.is_none());
+        let transported = retention
+            .snapshot_mapgen_continuation_for_fresh_load(Some(&simulation))
+            .expect("resident cursor snapshot");
+        assert_eq!(
+            crate::sim::rng::SimRng::from_mapgen_continuation(transported).logical_state(),
+            expected
+        );
+        assert_eq!(simulation.rng_state(), after, "snapshot cannot advance RNG");
+    }
+
+    #[test]
+    fn cold_completed_preview_cursor_survives_presentation_disposition() {
+        for disposition in 0..5 {
+            let mut retention = RandomMapGenerationRetention::default();
+            let expected = complete_process_preview(&mut retention, None, 0xC01D);
+            match disposition {
+                0 => retention.begin_generation(),
+                1 => retention.cancel_setup(),
+                2 => {
+                    retention.accept_setup(RANDMAP_SED);
+                    let _ = retention.take_acceptance_for_loading(Some(RANDMAP_SED));
+                }
+                3 => {
+                    retention.accept_setup(RANDMAP_SED);
+                    retention.select_map("OTHER.MAP");
+                }
+                4 => retention.destroy_map_storage(),
+                _ => unreachable!(),
+            }
+            let transported = retention
+                .snapshot_mapgen_continuation_for_fresh_load(None)
+                .expect("completed cold process cursor survives preview disposition");
+            assert_eq!(
+                crate::sim::rng::SimRng::from_mapgen_continuation(transported).logical_state(),
+                expected,
+                "disposition {disposition}"
+            );
+            let second_snapshot = retention
+                .snapshot_mapgen_continuation_for_fresh_load(None)
+                .expect("an inactive attempt cannot retire the process cursor");
+            assert_eq!(
+                crate::sim::rng::SimRng::from_mapgen_continuation(second_snapshot).logical_state(),
+                expected
+            );
+            retention.discard_pending_mapgen_on_simulation_install();
+            assert!(
+                retention
+                    .snapshot_mapgen_continuation_for_fresh_load(None)
+                    .is_none()
+            );
+        }
+
+        let mut retention = RandomMapGenerationRetention::default();
+        let first = complete_process_preview(&mut retention, None, 0xC01D);
+        retention.begin_generation();
+        let second = complete_process_preview(&mut retention, None, 0xC02D);
+        assert_ne!(first, second);
+        let transported = retention
+            .snapshot_mapgen_continuation_for_fresh_load(None)
+            .expect("latest completed run wins");
+        assert_eq!(
+            crate::sim::rng::SimRng::from_mapgen_continuation(transported).logical_state(),
+            second
+        );
+    }
+
+    #[test]
+    fn cold_mapgen_survives_failed_staging_and_retires_only_on_successful_install() {
+        let mut retention = RandomMapGenerationRetention::default();
+        let first = complete_process_preview(&mut retention, None, 0xC01D);
+        let descriptor = crate::sim::scenario_session::ScenarioDescriptor {
+            seed: 123,
+            ..Default::default()
+        };
+        let stage_attempt = |retention: &RandomMapGenerationRetention| {
+            let mut bootstrap = crate::sim::scenario_bootstrap::ScenarioBootstrapRng::new(123);
+            bootstrap.install_process_mapgen_continuation(
+                retention
+                    .snapshot_mapgen_continuation_for_fresh_load(None)
+                    .expect("retained process receipt"),
+            );
+            bootstrap.into_simulation(&descriptor)
+        };
+
+        let failed_staging = stage_attempt(&retention);
+        assert_eq!(failed_staging.rng_state().mapgen, first);
+
+        drop(failed_staging);
+        retention.cancel_setup();
+        retention.select_map("all01umd.map");
+        let retry = stage_attempt(&retention);
+        assert_eq!(retry.rng_state().mapgen, first);
+        drop(retry);
+
+        let second = complete_process_preview(&mut retention, None, 0xC02D);
+        assert_ne!(first, second);
+        let failed_regenerated_load = stage_attempt(&retention);
+        assert_eq!(failed_regenerated_load.rng_state().mapgen, second);
+        drop(failed_regenerated_load);
+        let installed = stage_attempt(&retention);
+        retention.discard_pending_mapgen_on_simulation_install();
+        assert!(
+            retention
+                .snapshot_mapgen_continuation_for_fresh_load(None)
+                .is_none()
+        );
+        let live_snapshot = retention
+            .snapshot_mapgen_continuation_for_fresh_load(Some(&installed))
+            .expect("success leaves the resident Simulation authoritative");
+        assert_eq!(
+            crate::sim::rng::SimRng::from_mapgen_continuation(live_snapshot).logical_state(),
+            second
+        );
+    }
+
+    #[test]
+    fn resident_and_unconsumed_cold_mapgen_are_rejected_before_mutation() {
+        let mut retention = RandomMapGenerationRetention::default();
+        let cold = complete_process_preview(&mut retention, None, 0xC01D);
+        let mut simulation = crate::sim::world::Simulation::from_descriptor(
+            &crate::sim::scenario_session::ScenarioDescriptor::default(),
+        );
+        let before = simulation.rng_state();
+        let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            complete_process_preview(&mut retention, Some(&mut simulation), 0xBEEF)
+        }));
+        assert!(completion.is_err());
+        assert_eq!(simulation.rng_state(), before);
+
+        let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            retention.snapshot_mapgen_continuation_for_fresh_load(Some(&simulation))
+        }));
+        assert!(load.is_err());
+        let transported = retention
+            .snapshot_mapgen_continuation_for_fresh_load(None)
+            .expect("rejected duplicate owner cannot drop cold transport");
+        assert_eq!(
+            crate::sim::rng::SimRng::from_mapgen_continuation(transported).logical_state(),
+            cold
+        );
+    }
+
+    #[test]
+    fn gsi_04_12_random_map_preview_invalidates_and_transfers_exactly_once() {
+        let mut regenerated = RandomMapGenerationRetention::default();
+        regenerated.finish_generation(generated_preview(11, 10));
+        regenerated.accept_setup("RandMap.Sed");
+        regenerated.begin_generation();
+        assert!(
+            regenerated
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none(),
+            "starting a genuine regeneration invalidates accepted map A"
+        );
+
+        let mut reopened_then_cancelled_without_generate = RandomMapGenerationRetention::default();
+        reopened_then_cancelled_without_generate.finish_generation(generated_preview(12, 11));
+        reopened_then_cancelled_without_generate.accept_setup("RandMap.Sed");
+        reopened_then_cancelled_without_generate.cancel_setup();
+        assert!(
+            reopened_then_cancelled_without_generate
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none(),
+            "a genuine setup Cancel invalidates accepted map A"
+        );
+
+        let mut reopened_then_cancelled = RandomMapGenerationRetention::default();
+        reopened_then_cancelled.finish_generation(generated_preview(13, 12));
+        reopened_then_cancelled.accept_setup("RandMap.Sed");
+        reopened_then_cancelled.begin_generation();
+        reopened_then_cancelled.finish_generation(generated_preview(14, 13));
+        reopened_then_cancelled.cancel_setup();
+        assert!(
+            reopened_then_cancelled
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none(),
+            "reopen, regenerate, then Cancel cannot resurrect accepted map A"
+        );
+
+        let mut cancelled = RandomMapGenerationRetention::default();
+        cancelled.finish_generation(generated_preview(22, 20));
+        cancelled.cancel_setup();
+        cancelled.accept_setup("RandMap.Sed");
+        assert!(
+            cancelled
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none()
+        );
+
+        let mut selected_elsewhere = RandomMapGenerationRetention::default();
+        selected_elsewhere.finish_generation(generated_preview(33, 30));
+        selected_elsewhere.accept_setup("RandMap.Sed");
+        selected_elsewhere.select_map("mp01t4.map");
+        assert!(
+            selected_elsewhere
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none()
+        );
+
+        let mut alternate_seed = RandomMapGenerationRetention::default();
+        alternate_seed.finish_generation(generated_preview(34, 35));
+        alternate_seed.accept_setup("RandMap.Sed");
+
+        alternate_seed.select_map("Other.Sed");
+        assert!(
+            alternate_seed
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none()
+        );
+        assert!(
+            alternate_seed
+                .take_preview_for_loading(Some("Other.Sed"))
+                .is_none()
+        );
+
+        let mut mismatched_launch = RandomMapGenerationRetention::default();
+        mismatched_launch.finish_generation(generated_preview(35, 36));
+        mismatched_launch.accept_setup("RandMap.Sed");
+        assert!(
+            mismatched_launch
+                .take_preview_for_loading(Some("Other.Sed"))
+                .is_none()
+        );
+        assert!(
+            mismatched_launch
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none(),
+            "a refused nonmatching launch invalidates the prior accepted map"
+        );
+
+        let mut accepted_after_successful_close = RandomMapGenerationRetention::default();
+        accepted_after_successful_close.finish_generation(generated_preview(44, 40));
+        accepted_after_successful_close.accept_setup("RandMap.Sed");
+
+        accepted_after_successful_close.destroy_map_storage();
+        accepted_after_successful_close.select_map("RANDMAP.SED");
+        let transferred = accepted_after_successful_close
+            .take_preview_for_loading(Some("randmap.sed"))
+            .expect("successful accept close preserves the accepted preview");
+        assert_eq!(transferred.start_waypoints, vec![(0, 40, 20)]);
+        assert!(
+            accepted_after_successful_close
+                .take_preview_for_loading(Some("RandMap.Sed"))
+                .is_none(),
+            "successful accept preview still transfers exactly once"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires RA2_DIR with installed retail RA2/YR assets"]
+    fn advanced_building_sliders_export_a_derelict_map() {
+        let Some((retail_dir, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+            return;
+        };
+        let mut assets = crate::assets::asset_manager::AssetManager::new(
+            &retail_dir,
+            crate::assets::asset_manager::MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap();
+        let audio = crate::rules::audio_sources::AudioDefinitions::select(&assets);
+        let rules = crate::rules::retail_sources::load_startup_rules(
+            &assets,
+            std::sync::Arc::clone(audio.sounds()),
+            std::sync::Arc::clone(audio.eva()),
+        )
+        .unwrap();
+        let options = crate::map::rmg::RmgOptions {
+            seed: 4242,
+            num_players: 2,
+            region_size: 46,
+            ruggedness: 76,
+            accessibility: 84,
+            water_amount: 21,
+            tiberium: 20,
+            tiberium_layout: 90,
+            vegetation: 62,
+            urban_presence: 2,
+            urban_enabled: true,
+            fair_starts: false,
+            tech_building_amount: 80,
+            derelict_amount: 100,
+            damage_amount: 100,
+            civilian_amount: 100,
+            animal_amount: 100,
+            wild_amount: 100,
+            ..Default::default()
+        };
+        let prepared = prepare_random_map_generation(
+            &mut assets,
+            &options,
+            RandomMapRulesPreparation::ReadOnly(Some(&rules)),
+            None,
+        )
+        .unwrap();
+        let run = crate::map::rmg::build::generate_map(
+            &options,
+            &prepared.settings,
+            &prepared.resolved_inputs,
+            &prepared.blocks,
+            &crate::map::rmg::build::GenerationObjects::tech(&prepared.tech_types, prepared.ares),
+        );
+        let text = crate::map::map_export::multiplayer_map_text(
+            &run.map().map_file,
+            "Slider Test",
+            2,
+            2,
+            None,
+            None,
+        );
+        let dir = std::path::Path::new("target/scale");
+        let path = crate::map::source::keep_received_map(
+            dir,
+            &retail_dir,
+            "rmg_building_sliders",
+            text.as_bytes(),
+        )
+        .unwrap()
+        .path;
+
+        let read =
+            crate::map::map_file::MapFile::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        let derelicts = read
+            .entities
+            .iter()
+            .filter(|e| {
+                !e.structure_online
+                    && e.category == crate::map::entities::EntityCategory::Structure
+                    && e.health < 256
+            })
+            .count();
+        assert!(
+            derelicts > 0,
+            "the exported map must carry unpowered, damaged buildings"
+        );
+
+        let tech = &prepared.tech_types;
+        assert!(
+            read.entities
+                .iter()
+                .any(|e| { e.structure_online && tech.iter().any(|kind| kind.name == e.type_id) }),
+            "neutral tech buildings keep their power in the exported map"
+        );
+
+        let yuri = [
+            "YACNST", "YAPOWR", "YABRCK", "YAREFN", "YAWEAP", "NAPSIS", "YATECH", "YAYARD",
+            "YAGRND",
+        ];
+        let yuri_placed: Vec<&str> = read
+            .entities
+            .iter()
+            .filter(|e| yuri.contains(&e.type_id.as_str()))
+            .map(|e| e.type_id.as_str())
+            .collect();
+        assert!(
+            !yuri_placed.is_empty(),
+            "the Derelicts slider stands Yuri's combat buildings too"
+        );
+
+        let water_types: Vec<&str> = prepared
+            .settings
+            .jim_urban
+            .animals
+            .water_vehicles
+            .iter()
+            .chain(&prepared.settings.jim_urban.animals.water_infantry)
+            .chain(&prepared.settings.jim_urban.wild.water_vehicles)
+            .chain(&prepared.settings.jim_urban.wild.water_infantry)
+            .map(String::as_str)
+            .collect();
+        let sea_foots = read
+            .entities
+            .iter()
+            .filter(|e| water_types.contains(&e.type_id.as_str()))
+            .count();
+        assert!(
+            sea_foots > 0,
+            "the water types reach the sea: {water_types:?}"
+        );
+        println!("water types on the map: {sea_foots} of {water_types:?}");
+
+        let spawn = |list: &[String]| {
+            list.iter().any(|name| {
+                read.entities
+                    .iter()
+                    .any(|e| e.type_id == *name && e.owner == "Neutral")
+            })
+        };
+        assert!(
+            spawn(&prepared.settings.jim_urban.civilians.infantry)
+                || spawn(&prepared.settings.jim_urban.civilians.vehicles),
+            "the Civilians slider places a neutral civilian"
+        );
+        assert!(
+            spawn(&prepared.settings.jim_urban.animals.infantry)
+                || spawn(&prepared.settings.jim_urban.animals.vehicles),
+            "the Animals slider places a neutral animal"
+        );
+        assert!(
+            spawn(&prepared.settings.jim_urban.wild.infantry)
+                || spawn(&prepared.settings.jim_urban.wild.vehicles),
+            "the Neutral Defenders slider places a neutral buildable unit"
+        );
+        let neutral_foots = read
+            .entities
+            .iter()
+            .filter(|e| {
+                e.owner == "Neutral"
+                    && (e.category == crate::map::entities::EntityCategory::Infantry
+                        || e.category == crate::map::entities::EntityCategory::Unit)
+            })
+            .count();
+        let mut kinds: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for entity in &read.entities {
+            if entity.owner == "Neutral"
+                && (entity.category == crate::map::entities::EntityCategory::Infantry
+                    || entity.category == crate::map::entities::EntityCategory::Unit)
+            {
+                *kinds.entry(entity.type_id.as_str()).or_default() += 1;
+            }
+        }
+        println!(
+            "exported {} with {derelicts} neutral derelicts and {neutral_foots} neutral foots",
+            path.display()
+        );
+        println!("neutral foot kinds ({}): {kinds:?}", kinds.len());
+        println!("Yuri derelicts: {yuri_placed:?}");
+    }
+}
+
+#[cfg(all(test, tests_app))]
+#[path = "random_map_ramp_end_tests.rs"]
+mod ramp_end_tests;

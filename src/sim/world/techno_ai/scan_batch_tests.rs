@@ -1,0 +1,377 @@
+use super::*;
+use crate::sim::mission::MissionType;
+use crate::sim::scenario_session::ScenarioGameMode;
+use crate::sim::world::shroud_refresh::refresh_object_sight;
+use crate::sim::world::sim_navigation_rebuild::path_grid_snapshot;
+use crate::sim::world::{FrameEffects, ObjectAiCtx};
+
+fn on_mission(sim: &mut Simulation, id: u64, mission: MissionType) {
+    sim.substrate
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .mission
+        .set_current_for_test(MissionId::from_known(mission), 0);
+}
+
+fn hunting_tank_scene(rules: &RuleSet) -> (Simulation, u64) {
+    let mut sim = crate::sim::arena_fixture::rival_arena(rules, 626);
+    sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+    sim.session.game_options_mut_for_test().short_game = false;
+    let hunter = sim
+        .spawn_object("MTNK", "Americans", 12, 12, 0, rules)
+        .unwrap();
+    sim.session.set_binary_frame_for_test(100);
+    sim.mission_queue_exact(
+        hunter,
+        MissionId::from_known(MissionType::Hunt),
+        1,
+        100,
+        &crate::sim::mission::authority::LiveReadyInputProvider { rules },
+    )
+    .unwrap();
+    refresh_object_sight(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &mut sim.substrate.discovery_follow_ups,
+        &sim.interner,
+        &sim.session,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.houses,
+        &sim.reveal_viewers,
+        &sim.path_grid,
+        sim.resolved_terrain.as_ref(),
+        &mut sim.dirty_cells,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        hunter,
+        rules,
+        0,
+        &mut FrameEffects::default(),
+    );
+    (sim, hunter)
+}
+
+fn run_mission(sim: &mut Simulation, rules: &RuleSet, hunter: u64) -> Option<TargetKind> {
+    super::super::mission_handlers::dispatch_foot_mission(
+        sim,
+        hunter,
+        rules,
+        &mut ObjectAiCtx::default(),
+    )
+    .unwrap();
+    let actor = sim.substrate.entities.get(hunter).unwrap();
+    assert!(actor.mission.dispatch_timer().delay() > 0, "Hunt ran");
+    actor.attack_target.target()
+}
+
+#[test]
+fn a_tank_whose_scan_cannot_be_due_is_looked_up_once() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+    let mut sim = crate::sim::arena_fixture::rival_arena(rules, 626);
+    let tank = sim
+        .spawn_object("MTNK", "Americans", 12, 12, 0, rules)
+        .unwrap();
+    on_mission(&mut sim, tank, MissionType::Guard);
+    sim.session.set_binary_frame_for_test(100);
+    sim.substrate
+        .entities
+        .get_mut(tank)
+        .unwrap()
+        .passive_scan
+        .timer_mut_for_test()
+        .arm(100, 30);
+    batch_target_scans(&mut sim.scan_batch);
+    let before = sim.substrate.entities.lookups().0;
+    sim.answer_batched_work(rules, None);
+    assert_eq!(sim.substrate.entities.lookups().0 - before, 1);
+}
+
+#[test]
+fn a_hunter_sees_a_hostile_admitted_during_the_pass_at_its_next_run() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+    let (mut serial, hunter) = hunting_tank_scene(rules);
+    let (mut batched, _) = hunting_tank_scene(rules);
+    batch_target_scans(&mut batched.scan_batch);
+    batched.answer_batched_work(rules, None);
+
+    let admit = |sim: &mut Simulation| {
+        let id = sim
+            .spawn_object("HTNK", "Russians", 14, 12, 0, rules)
+            .unwrap();
+        on_mission(sim, id, MissionType::Sleep);
+        id
+    };
+    let hostile = admit(&mut serial);
+    assert_eq!(admit(&mut batched), hostile);
+    assert_eq!(
+        run_mission(&mut serial, rules, hunter),
+        Some(TargetKind::Entity(hostile))
+    );
+    assert_eq!(run_mission(&mut batched, rules, hunter), None);
+    assert_eq!(
+        batched_scans_used(batched.scan_batch.as_ref()),
+        1,
+        "the answer is taken"
+    );
+
+    finish_batched_scans(&mut batched.scan_batch);
+    let now = batched.session.binary_frame();
+    let next_run = now
+        + batched
+            .substrate
+            .entities
+            .get(hunter)
+            .unwrap()
+            .mission
+            .dispatch_timer()
+            .remaining_if_pending(now)
+            .expect("Hunt runs again later") as u32;
+    let grid = path_grid_snapshot(&batched.path_grid)
+        .map(|grid| (*grid).clone())
+        .unwrap();
+
+    while batched.session.binary_frame() <= next_run {
+        let outcome = batched.advance_tick(&[], Some(rules), Some(&grid), None, 67);
+        assert!(outcome.frame_committed);
+    }
+    let actor = batched.substrate.entities.get(hunter).unwrap();
+    assert_eq!(
+        actor.attack_target.target(),
+        Some(TargetKind::Entity(hostile))
+    );
+    assert_eq!(
+        batched_scans_used(batched.scan_batch.as_ref()),
+        2,
+        "the next run's answer"
+    );
+}
+
+#[test]
+fn a_hunter_whose_house_changes_enemy_during_the_pass_scans_live() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+
+    let scene = || {
+        let (mut sim, hunter) = hunting_tank_scene(rules);
+        let arabs = sim.interner.intern("Arabs");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                arabs, 0, None, false, 0, 10,
+            ));
+        let west = sim
+            .spawn_object("HTNK", "Russians", 10, 12, 0, rules)
+            .unwrap();
+        let east = sim.spawn_object("HTNK", "Arabs", 14, 12, 0, rules).unwrap();
+        for id in [west, east] {
+            on_mission(&mut sim, id, MissionType::Sleep);
+        }
+        (sim, hunter, west, east)
+    };
+    let set_enemy = |sim: &mut Simulation, enemy: &str| {
+        let (owner, enemy) = (sim.interner.intern("Americans"), sim.interner.intern(enemy));
+        sim.houses
+            .get_mut(&owner)
+            .unwrap()
+            .assign_enemy(Some(enemy));
+    };
+    let (mut serial, hunter, west, east) = scene();
+    let (mut batched, ..) = scene();
+    set_enemy(&mut batched, "Russians");
+    batch_target_scans(&mut batched.scan_batch);
+    batched.answer_batched_work(rules, None);
+    let batch = batched.scan_batch.as_ref().unwrap();
+    let answered = batch.answers.iter().find(|(id, _)| *id == hunter);
+    assert_eq!(
+        answered.and_then(|(_, answer)| answer.as_ref()?.outcome.object()),
+        Some(west),
+        "the pass-start answer picks the Russians' tank"
+    );
+
+    set_enemy(&mut serial, "Arabs");
+    set_enemy(&mut batched, "Arabs");
+    assert_eq!(
+        run_mission(&mut serial, rules, hunter),
+        Some(TargetKind::Entity(east))
+    );
+    assert_eq!(
+        run_mission(&mut batched, rules, hunter),
+        Some(TargetKind::Entity(east))
+    );
+    assert_eq!(
+        batched_scans_used(batched.scan_batch.as_ref()),
+        0,
+        "the answer is not taken"
+    );
+}
+
+#[test]
+fn a_deployed_gi_rescans_live_beside_its_slots_answer() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+    let mut sim = crate::sim::arena_fixture::rival_arena(rules, 626);
+    sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+    sim.session.game_options_mut_for_test().short_game = false;
+    let gi = sim
+        .spawn_object("E1", "Americans", 12, 12, 0, rules)
+        .unwrap();
+    on_mission(&mut sim, gi, MissionType::Guard);
+    sim.session.set_binary_frame_for_test(100);
+    let actor = sim.substrate.entities.get_mut(gi).unwrap();
+    actor.mission_leaf = crate::sim::mission::leaf::MissionLeafState::infantry_raw_for_test(0, 28);
+    actor.passive_scan.timer_mut_for_test().arm(100, 0);
+    refresh_object_sight(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &mut sim.substrate.discovery_follow_ups,
+        &sim.interner,
+        &sim.session,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.houses,
+        &sim.reveal_viewers,
+        &sim.path_grid,
+        sim.resolved_terrain.as_ref(),
+        &mut sim.dirty_cells,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        gi,
+        rules,
+        0,
+        &mut FrameEffects::default(),
+    );
+    batch_target_scans(&mut sim.scan_batch);
+    sim.answer_batched_work(rules, None);
+    let slot_answer = |sim: &Simulation| {
+        let batch = sim.scan_batch.as_ref().unwrap();
+        let (_, answer) = batch.answers.iter().find(|(id, _)| *id == gi)?;
+        answer
+            .as_ref()
+            .map(|answer| (answer.call, answer.mask, answer.scan_coord))
+    };
+    let waiting = Some((ScanCall::Turn, ScanMission::Guard, None));
+    assert_eq!(slot_answer(&sim), waiting, "the slot's answer");
+    let hostile = sim
+        .spawn_object("E2", "Russians", 14, 12, 0, rules)
+        .unwrap();
+    on_mission(&mut sim, hostile, MissionType::Sleep);
+    super::super::mission_handlers::dispatch_foot_mission(
+        &mut sim,
+        gi,
+        rules,
+        &mut ObjectAiCtx::default(),
+    )
+    .unwrap();
+    let actor = sim.substrate.entities.get(gi).unwrap();
+    assert_eq!(
+        actor.attack_target.target(),
+        Some(TargetKind::Entity(hostile))
+    );
+    assert_eq!(slot_answer(&sim), waiting, "the answer waits for the slot");
+}
+
+#[test]
+fn a_save_keeps_the_setting_and_drops_the_answers() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+    let (mut sim, _) = hunting_tank_scene(rules);
+    batch_target_scans(&mut sim.scan_batch);
+    sim.answer_batched_work(rules, None);
+    assert!(!sim.scan_batch.as_ref().unwrap().answers.is_empty());
+    assert_eq!(
+        crate::util::save_codec::serialize(&sim.scan_batch).unwrap(),
+        vec![1]
+    );
+    let load = |sim: &Simulation| {
+        let bytes = crate::sim::snapshot::GameSnapshot::save(sim, 0, 0, "scan_batch", 0);
+        let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
+            .unwrap()
+            .sim;
+        restored.restore_after_snapshot_load().unwrap();
+        restored
+    };
+    let restored = load(&sim);
+    let batch = restored.scan_batch.as_ref().expect("still batching");
+    assert!(batch.answers.is_empty());
+    let serial = crate::sim::arena_fixture::rival_arena(rules, 626);
+    assert!(
+        load(&serial).scan_batch.is_none(),
+        "a serial game stays serial"
+    );
+}
+
+fn batched_frames(
+    rules: &RuleSet,
+    size: u16,
+    threads: usize,
+    frames: usize,
+    setup: impl Fn(&mut Simulation) + Sync,
+) -> (Vec<u64>, usize) {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let mut sim = crate::sim::arena_fixture::rival_arena_with_size(rules, 626, size);
+        sim.session.set_game_mode(ScenarioGameMode::Skirmish);
+        sim.session.game_options_mut_for_test().short_game = false;
+        let grid = path_grid_snapshot(&sim.path_grid)
+            .map(|grid| (*grid).clone())
+            .unwrap();
+        setup(&mut sim);
+        batch_target_scans(&mut sim.scan_batch);
+        let hashes = (0..frames)
+            .map(|_| {
+                let outcome = sim.advance_tick(&[], Some(rules), Some(&grid), None, 67);
+                assert!(
+                    outcome.frame_committed,
+                    "the requested frame actually advances"
+                );
+                sim.state_hash()
+            })
+            .collect();
+        (hashes, batched_scans_used(sim.scan_batch.as_ref()))
+    })
+}
+
+#[test]
+fn nested_side_by_side_hunt_scans_do_not_depend_on_the_thread_count() {
+    let Some(fixture) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let rules = &fixture.rules;
+    let companies = |sim: &mut Simulation| {
+        for i in 0..15u16 {
+            for j in 0..10u16 {
+                for (house, x) in [("Americans", 4), ("Russians", 30)] {
+                    let id = sim
+                        .spawn_object("E1", house, x + j, 4 + 2 * i, 0, rules)
+                        .unwrap();
+                    on_mission(sim, id, MissionType::Hunt);
+                }
+            }
+        }
+    };
+    let (one, used) = batched_frames(rules, 48, 1, 10, companies);
+    assert!(used > 0, "the hunters' scans take batched answers");
+    assert_eq!(batched_frames(rules, 48, 4, 10, companies), (one, used));
+}

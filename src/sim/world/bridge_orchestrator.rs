@@ -1,0 +1,1902 @@
+use crate::sim::world::FrameEffects;
+use std::collections::BTreeSet;
+
+#[path = "bridge_damage_dispatch.rs"]
+mod damage_dispatch;
+pub(crate) use damage_dispatch::BridgeDamageDrivers;
+pub(super) use damage_dispatch::PendingBridgeCells;
+use damage_dispatch::{LiveCells, PendingBridgeCell};
+
+#[path = "bridge_moving_collapse.rs"]
+mod moving_collapse;
+
+#[path = "bridge_ground.rs"]
+mod ground_fallout;
+
+#[path = "bridge_publication.rs"]
+mod live_publication;
+
+pub(crate) use live_publication::repair_from_engineer;
+
+#[cfg(test)]
+pub(super) use live_publication::{ready_engineer, ready_repair_fixture, repair_frame};
+
+use crate::map::bridge_facts::{BRIDGE_FLAG_ANCHOR_SELF, BRIDGE_FLAG_STRUCTURAL};
+use crate::map::bridge_rim_tiles::HighBridgeRimTiles;
+use crate::map::cell_index::NativeCellIdentity;
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
+use crate::rules::ruleset::RuleSet;
+#[cfg(test)]
+use crate::sim::anim_class::AnimStore;
+use crate::sim::anim_class::AnimWorldCoord;
+use crate::sim::anim_class::spawn_anim_at_world;
+use crate::sim::bridge_state::BridgeRuntimeState;
+use crate::sim::bridge_state::ramp_repair::{self, Family as HutBridgeFamily};
+use crate::sim::bridge_state::{Axis, BridgeDamageEvent, DispatchPath};
+use crate::sim::bridge_state::{ordinary, rim};
+use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::dirty_cells::DirtyCells;
+use crate::sim::entity_store::EntityStore;
+use crate::sim::houses::Houses;
+use crate::sim::intern::StringInterner;
+use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::power_system::PowerStates;
+use crate::sim::projectile::ProjectileStore;
+use crate::sim::scenario_bootstrap::NativeStartBounds;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::SimSoundEvent;
+use crate::sim::world::Simulation;
+use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::drop_as_bomb;
+use crate::sim::world::sim_navigation_rebuild::rebuild_dynamic_navigation;
+use crate::sim::world::trigger_camera::trigger_waypoint_location;
+use crate::sim::{intern::InternedId, rng::SimRng};
+use crate::util::lepton::{BRIDGE_DECK_HEIGHT_LEPTONS, LEPTONS_PER_LEVEL};
+use crate::util::native_random::unit_draw_threshold;
+use crate::util::native_x87::{NativeF64Bits, X87Chop53};
+
+#[cfg(all(test, tests_sim_world_a_b))]
+#[path = "bridge_debris_tests.rs"]
+mod debris_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn apply_bridge_damage_events(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    events: &[BridgeDamageEvent],
+) -> bool {
+    apply_bridge_damage_events_with_overlay_registry(
+        sim,
+        rules,
+        events,
+        &mut crate::sim::world::FrameEffects::default(),
+    )
+}
+
+pub(crate) fn apply_bridge_damage_events_with_overlay_registry(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    events: &[BridgeDamageEvent],
+    frame_effects: &mut FrameEffects<'_>,
+) -> bool {
+    let mut collapsed = false;
+
+    for event in events {
+        collapsed |= apply_one_bridge_damage_event(sim, rules, event, frame_effects);
+    }
+    collapsed
+}
+
+pub(crate) fn damage_at_waypoint(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    waypoint: i32,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    frame_effects: &mut FrameEffects<'_>,
+) -> Option<bool> {
+    use crate::sim::combat::{RAD_NO_ATTACKER, world_receiver::apply_area_damage};
+    use crate::sim::projectile::ProjectileCoord;
+
+    let warhead = rules.warhead(&rules.bridge_warheads.c4_name)?;
+    let warhead_id = sim.interner.intern(&rules.bridge_warheads.c4_name);
+    let mut changed = false;
+    for (dx, dy) in [(0, 0), (85, 85), (-85, 85), (85, -85), (-85, -85)] {
+        let [x, y, z] =
+            trigger_waypoint_location(&sim.session, sim.resolved_terrain.as_ref(), waypoint)?;
+        changed |= apply_area_damage(
+            sim,
+            rules,
+            overlay_registry,
+            ProjectileCoord::new(x.wrapping_add(dx), y.wrapping_add(dy), z),
+            100,
+            warhead,
+            true,
+            (RAD_NO_ATTACKER, None, warhead_id),
+            frame_effects,
+        )
+        .bridge_state_changed;
+    }
+
+    if sim.session.waypoint_is_valid(waypoint)
+        && let Some(cell) = sim.session.waypoint_cell(waypoint)
+    {
+        let mut drivers = BridgeDamageDrivers::new(sim, rules, frame_effects.reborrow());
+        for _ in 0..4 {
+            if drivers.apply_damage_to_cell(cell) {
+                break;
+            }
+        }
+        changed |= drivers.collapsed;
+
+    }
+    Some(changed)
+}
+
+fn apply_one_bridge_damage_event(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    event: &BridgeDamageEvent,
+    frame_effects: &mut FrameEffects<'_>,
+) -> bool {
+    let events = std::slice::from_ref(event);
+
+    let bridge_strength = match sim.bridge_state.as_ref() {
+        Some(bs) if bs.is_destroyable() => bs.bridge_strength(),
+        _ => return false,
+    };
+
+    damage_dispatch::run(sim, events, bridge_strength, rules, frame_effects)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn dispatch_bridge_collapse_from_hut(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    hut_center: (u16, u16),
+) -> bool {
+    dispatch_bridge_collapse_from_hut_with_overlay_registry(
+        sim,
+        rules,
+        hut_center,
+        &mut crate::sim::world::FrameEffects::default(),
+    )
+}
+
+pub(crate) fn dispatch_bridge_collapse_from_hut_with_overlay_registry(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    hut_center: (u16, u16),
+    frame_effects: &mut FrameEffects<'_>,
+) -> bool {
+    let scan: Vec<(u16, u16)> = hut_destroy_5x5_scan(hut_center).collect();
+    let family = choose_hut_bridge_family(
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        &scan,
+    );
+    if sim.bridge_state.is_none() || sim.resolved_terrain.is_none() {
+        return false;
+    }
+    let seed_axis = find_destroy_overlay_seed(
+        &|x, y| {
+            bridge_overlay_at(
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                x,
+                y,
+            )
+        },
+        &scan,
+        family,
+    );
+    let mut host = BridgeDamageDrivers::new(sim, rules, frame_effects.reborrow());
+    let fallback = if let Some((rx, ry, axis)) = seed_axis {
+        run_hut_collapse_bounded(&mut host, family, axis, rx, ry);
+        HutFallbackExecution::default()
+    } else {
+        run_hut_fallback(&mut host, family, hut_center)
+    };
+    let collapsed = host.collapsed;
+    finish_hut_fallback(sim, rules, fallback, frame_effects) || collapsed
+}
+
+pub fn bridge_hut_can_repair(sim: &Simulation, hut_center: (u16, u16)) -> bool {
+    let Some(terrain) = sim.resolved_terrain.as_ref() else {
+        return false;
+    };
+    let records = sim
+        .bridge_state
+        .as_ref()
+        .map_or(&[][..], |state| state.endpoint_records());
+    crate::sim::bridge_state::repair_query::can_repair(
+        &crate::map::resolved_terrain::NativeCellQuery::isolated(terrain),
+        sim.overlay_grid.as_ref(),
+        records,
+        (hut_center.0 as i16, hut_center.1 as i16),
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn hut_span_can_repair(
+    terrain: &ResolvedTerrainGrid,
+    overlays: &crate::sim::overlay_grid::OverlayGrid,
+    hut_center: (u16, u16),
+) -> bool {
+    crate::sim::bridge_state::repair_query::can_repair(
+        &crate::map::resolved_terrain::NativeCellQuery::canonical(terrain),
+        Some(overlays),
+        &[],
+        (hut_center.0 as i16, hut_center.1 as i16),
+    )
+}
+
+fn hut_destroy_5x5_scan(center: (u16, u16)) -> impl Iterator<Item = (u16, u16)> {
+    let (cx, cy) = (center.0 as i32, center.1 as i32);
+    (-2..=2i32).flat_map(move |dx| {
+        (-2..=2i32).filter_map(move |dy| {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            if nx < 0 || ny < 0 || nx > u16::MAX as i32 || ny > u16::MAX as i32 {
+                None
+            } else {
+                Some((nx as u16, ny as u16))
+            }
+        })
+    })
+}
+
+fn find_destroy_overlay_seed(
+    overlay_at: &impl Fn(u16, u16) -> Option<u8>,
+    scan: &[(u16, u16)],
+    family: HutBridgeFamily,
+) -> Option<(u16, u16, Axis)> {
+    scan.iter().copied().find_map(|(rx, ry)| {
+        let overlay = overlay_at(rx, ry)?;
+        let axis = physical_span_axis_for_destroy_overlay(family, overlay)?;
+        let seed = canonicalize_hut_destroy_seed(overlay_at, family, (rx, ry), axis)?;
+        Some((seed.0, seed.1, axis))
+    })
+}
+
+fn canonicalize_hut_destroy_seed(
+    overlay_at: &impl Fn(u16, u16) -> Option<u8>,
+    family: HutBridgeFamily,
+    matched: (u16, u16),
+    physical_axis: Axis,
+) -> Option<(u16, u16)> {
+
+    let probe_axis = match physical_axis {
+        Axis::EW => Axis::NS,
+        Axis::NS => Axis::EW,
+    };
+    let back_one = step_axis(matched, probe_axis, -1);
+    let back_two = step_axis(matched, probe_axis, -2);
+    let back_one_in_band = back_one
+        .and_then(|(rx, ry)| overlay_at(rx, ry))
+        .is_some_and(|overlay| in_bridge_band(family, overlay));
+    if !back_one_in_band {
+        return step_axis(matched, probe_axis, 1);
+    }
+    let back_two_in_band = back_two
+        .and_then(|(rx, ry)| overlay_at(rx, ry))
+        .is_some_and(|overlay| in_bridge_band(family, overlay));
+    if back_two_in_band {
+        back_one
+    } else {
+        Some(matched)
+    }
+}
+
+fn finish_hut_fallback(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    extra: HutFallbackExecution,
+    frame_effects: &mut FrameEffects<'_>,
+) -> bool {
+    let rim_collapsed = extra.rim_cell.is_some_and(|ramp| {
+        live_publication::update_adjacent_bridges(
+            sim,
+            rules,
+            ramp,
+            HutBridgeFamily::High,
+            frame_effects,
+        )
+    });
+    if extra.zones_dirty {
+        publish_bridge_navigation(
+            sim.playfield_bounds(),
+            &sim.substrate.entities,
+            &sim.interner,
+            &mut sim.zone_grid,
+            &mut sim.path_grid,
+            &mut sim.structure_navigation_cells,
+            sim.resolved_terrain.as_ref(),
+            sim.bridge_state.as_ref(),
+            sim.overlay_grid.as_ref(),
+            rules,
+        );
+    }
+    extra.zones_dirty || rim_collapsed
+}
+
+const MAX_HUT_SWEEP_STEPS: usize = 4;
+const MAX_HUT_ATTEMPTS_PER_STEP: usize = 3;
+const NORMALIZED_RNG_MAX_INCLUSIVE: u32 = 0x7FFF_FFFE;
+
+const BRIDGE_DEBRIS_OUTER_GATE: u32 = unit_draw_threshold(0.95);
+
+const BRIDGE_METALLIC_GATE: u32 = unit_draw_threshold(0.5);
+
+const MAX_EXTENT_PROBE: usize = 64;
+
+#[derive(Debug, Default)]
+struct HutFallbackExecution {
+
+    zones_dirty: bool,
+
+    rim_cell: Option<(i16, i16)>,
+}
+
+fn choose_hut_bridge_family(
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    scan: &[(u16, u16)],
+) -> HutBridgeFamily {
+    if scan
+        .iter()
+        .any(|&(rx, ry)| is_low_hut_scan_evidence(terrain, overlays, rx, ry))
+    {
+        HutBridgeFamily::Low
+    } else {
+        HutBridgeFamily::High
+    }
+}
+
+fn is_low_hut_scan_evidence(
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    rx: u16,
+    ry: u16,
+) -> bool {
+    bridge_overlay_at(resolved_terrain, overlays, rx, ry)
+        .is_some_and(|overlay| ordinary::member(i32::from(overlay), HutBridgeFamily::Low))
+        || resolved_terrain
+            .and_then(|terrain| terrain.cell(rx, ry))
+            .is_some_and(|cell| cell.is_wood_bridge_repair_tile)
+}
+
+fn bridge_overlay_at(
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    rx: u16,
+    ry: u16,
+) -> Option<u8> {
+
+    resolved_terrain.and_then(|terrain| terrain.cell(rx, ry))?;
+    overlays?.cell(rx, ry).overlay_id
+}
+
+fn run_hut_fallback(
+    host: &mut BridgeDamageDrivers<'_>,
+    family: HutBridgeFamily,
+    hut_center: (u16, u16),
+) -> HutFallbackExecution {
+    let center = (hut_center.0 as i16, hut_center.1 as i16);
+
+    let Ok(Some((anchor, forward))) = ramp_repair::hut_anchor(
+        &mut LiveCells::new(
+            host.sim.resolved_terrain.as_ref(),
+            host.sim.overlay_grid.as_ref(),
+        ),
+        center,
+    ) else {
+        return HutFallbackExecution::default();
+    };
+    let sim: &Simulation = host.sim;
+    let terrain = sim
+        .resolved_terrain
+        .as_ref()
+        .expect("bridge damage terrain");
+    let tiles = hut_tile_keys(terrain, family);
+    let bounds = NativeStartBounds::from_session(sim.session(), terrain);
+    let Some(ramp) = find_hut_fallback_ramp(terrain, bounds, tiles, anchor, forward) else {
+        return HutFallbackExecution {
+            zones_dirty: true,
+            rim_cell: None,
+        };
+    };
+    apply_hut_damage_retries(host, ramp);
+
+    let terrain = host
+        .sim
+        .resolved_terrain
+        .as_ref()
+        .expect("bridge damage terrain");
+    let back = (forward + 4) & 7;
+    if let Some((end, tile)) = find_hut_fallback_end(terrain, bounds, tiles, ramp, back)
+        && tile.wrapping_sub(tiles.base) != -2
+    {
+        apply_hut_damage_retries(host, rim::step(end, forward));
+    }
+    HutFallbackExecution {
+        zones_dirty: true,
+        rim_cell: Some(ramp),
+    }
+}
+
+fn family_rim_tiles(
+    terrain: &ResolvedTerrainGrid,
+    family: HutBridgeFamily,
+) -> Option<HighBridgeRimTiles> {
+    terrain
+        .high_bridge_rim_tiles()
+        .map(|_| hut_tile_keys(terrain, family))
+}
+
+fn hut_tile_keys(terrain: &ResolvedTerrainGrid, family: HutBridgeFamily) -> HighBridgeRimTiles {
+    let mut keys = terrain
+        .high_bridge_rim_tiles()
+        .unwrap_or(HighBridgeRimTiles::ABSENT);
+    if family == HutBridgeFamily::Low {
+        keys.base = terrain.wood_bridge_set_base();
+    }
+    keys
+}
+
+fn find_hut_fallback_ramp(
+    terrain: &ResolvedTerrainGrid,
+    bounds: NativeStartBounds,
+    tiles: HighBridgeRimTiles,
+    mut at: (i16, i16),
+    forward: u8,
+) -> Option<(i16, i16)> {
+    while bounds.contains(at) {
+        if let Some(index) = terrain.native_fixed_cell_index(at.0, at.1) {
+            let cell = NativeCellIdentity::Real(index);
+            if tiles.is_ramp(
+                terrain.native_cell_tile_index(cell),
+                terrain.native_cell_sub_tile(cell),
+            ) {
+                return Some(at);
+            }
+        }
+        at = rim::step(at, forward);
+    }
+    None
+}
+
+fn find_hut_fallback_end(
+    terrain: &ResolvedTerrainGrid,
+    bounds: NativeStartBounds,
+    tiles: HighBridgeRimTiles,
+    mut at: (i16, i16),
+    back: u8,
+) -> Option<((i16, i16), i32)> {
+    loop {
+        at = rim::step(at, back);
+        let cell = terrain.native_cell_identity(at);
+        if !bounds.contains(at) {
+            return None;
+        }
+        let tile = terrain.native_cell_tile_index(cell);
+        if tiles.is_end(tile, terrain.native_cell_sub_tile(cell), back) {
+            return Some((at, tile));
+        }
+    }
+}
+
+fn apply_hut_damage_retries(host: &mut BridgeDamageDrivers<'_>, target: (i16, i16)) {
+    for _ in 0..MAX_HUT_ATTEMPTS_PER_STEP {
+        if host.apply_damage_to_cell(target) {
+            break;
+        }
+    }
+}
+
+fn physical_span_axis_for_destroy_overlay(family: HutBridgeFamily, overlay: u8) -> Option<Axis> {
+    let walker_axis = ordinary::axis(i32::from(overlay), family)?;
+    match walker_axis {
+        Axis::NS => Some(Axis::EW),
+        Axis::EW => Some(Axis::NS),
+    }
+}
+
+fn step_axis(pos: (u16, u16), axis: Axis, dir: i16) -> Option<(u16, u16)> {
+    let (rx, ry) = pos;
+    match axis {
+        Axis::EW => {
+            let next = rx as i32 + dir as i32;
+            (0..=u16::MAX as i32)
+                .contains(&next)
+                .then_some((next as u16, ry))
+        }
+        Axis::NS => {
+            let next = ry as i32 + dir as i32;
+            (0..=u16::MAX as i32)
+                .contains(&next)
+                .then_some((rx, next as u16))
+        }
+    }
+}
+
+fn run_hut_collapse_bounded(
+    host: &mut BridgeDamageDrivers<'_>,
+    family: HutBridgeFamily,
+    axis: Axis,
+    seed_rx: u16,
+    seed_ry: u16,
+) {
+    let seed = (seed_rx, seed_ry);
+    let back = measure_extent(
+        host.sim.resolved_terrain.as_ref(),
+        host.sim.overlay_grid.as_ref(),
+        family,
+        seed,
+        axis,
+        -1,
+    );
+    let fwd = measure_extent(
+        host.sim.resolved_terrain.as_ref(),
+        host.sim.overlay_grid.as_ref(),
+        family,
+        seed,
+        axis,
+        1,
+    );
+    let step: i16 = if fwd < back { -1 } else { 1 };
+    let bias = (back as i32 - fwd as i32) / 2;
+    let Some(mut cur) = step_axis_by(seed, axis, -bias) else {
+        return;
+    };
+    for _ in 0..MAX_HUT_SWEEP_STEPS {
+        spawn_hut_walker_pre_destroy_effects(host, family, axis, cur);
+        let direct = match family {
+            HutBridgeFamily::Low => DispatchPath::LowDirect,
+            HutBridgeFamily::High => DispatchPath::HighDirect,
+        };
+        for _ in 0..MAX_HUT_ATTEMPTS_PER_STEP {
+            if host.run((cur.0 as i16, cur.1 as i16), direct) {
+                break;
+            }
+        }
+        let Some(next) = step_axis(cur, axis, step) else {
+            break;
+        };
+        let Some(overlay) = bridge_overlay_at(
+            host.sim.resolved_terrain.as_ref(),
+            host.sim.overlay_grid.as_ref(),
+            next.0,
+            next.1,
+        ) else {
+            break;
+        };
+        if !in_bridge_band(family, overlay) {
+            break;
+        }
+        cur = next;
+    }
+}
+
+fn spawn_hut_walker_pre_destroy_effects(
+    host: &mut BridgeDamageDrivers<'_>,
+    family: HutBridgeFamily,
+    physical_axis: Axis,
+    center: (u16, u16),
+) {
+    if host.sim.bridge_explosions.is_empty() {
+        return;
+    }
+    let Some(overlay) = bridge_overlay_at(
+        host.sim.resolved_terrain.as_ref(),
+        host.sim.overlay_grid.as_ref(),
+        center.0,
+        center.1,
+    ) else {
+        return;
+    };
+    if overlay == hut_walker_terminal_cap(family, physical_axis) {
+        return;
+    }
+    let perpendicular = match physical_axis {
+        Axis::EW => Axis::NS,
+        Axis::NS => Axis::EW,
+    };
+    for delta in [-1, 0, 1] {
+        if let Some((rx, ry)) = step_axis(center, perpendicular, delta) {
+
+            let z = host
+                .sim
+                .resolved_terrain
+                .as_ref()
+                .unwrap()
+                .cell(rx, ry)
+                .map(|c| c.level)
+                .unwrap_or(0);
+            let rules = host.rules;
+            spawn_walker_bridge_explosion(
+                host.sim.object_placement_scope_depth(),
+                &mut host.sim.substrate,
+                &mut host.sim.interner,
+                &mut host.sim.terrain_objects,
+                &host.sim.ore_growth_config,
+                &mut host.sim.ore_growth_state,
+                &host.sim.session,
+                &mut host.sim.scenario_rng,
+                &mut host.sim.native_unique_ids,
+                &mut host.sim.lifecycle_test_events,
+                &mut host.sim.sound_events,
+                &mut host.sim.projectiles,
+                &mut host.sim.waves,
+                &mut host.sim.resolved_terrain,
+                &host.sim.shared_cell_dummy,
+                &mut host.sim.overlay_grid,
+                &mut host.sim.smudge_grid,
+                &host.sim.bridge_explosions,
+                &mut host.sim.dirty_cells,
+                &mut host.sim.alpha_shapes,
+                rules,
+                rx,
+                ry,
+                z,
+            );
+        }
+    }
+}
+
+fn hut_walker_terminal_cap(family: HutBridgeFamily, physical_axis: Axis) -> u8 {
+    match (family, physical_axis) {
+        (HutBridgeFamily::High, Axis::EW) => 0xE7,
+        (HutBridgeFamily::High, Axis::NS) => 0xE8,
+        (HutBridgeFamily::Low, Axis::EW) => 0x64,
+        (HutBridgeFamily::Low, Axis::NS) => 0x65,
+    }
+}
+
+fn measure_extent(
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    family: HutBridgeFamily,
+    seed: (u16, u16),
+    axis: Axis,
+    dir: i16,
+) -> u32 {
+    let mut count: u32 = 0;
+    let mut cur = seed;
+    for _ in 0..MAX_EXTENT_PROBE {
+        let Some(next) = step_axis(cur, axis, dir) else {
+            break;
+        };
+        let Some(overlay) = bridge_overlay_at(terrain, overlays, next.0, next.1) else {
+            break;
+        };
+        if !in_bridge_band(family, overlay) {
+            break;
+        }
+        count += 1;
+        cur = next;
+    }
+    count
+}
+
+fn in_bridge_band(family: HutBridgeFamily, overlay: u8) -> bool {
+    ordinary::member(i32::from(overlay), family)
+}
+
+fn step_axis_by(pos: (u16, u16), axis: Axis, delta: i32) -> Option<(u16, u16)> {
+    let (rx, ry) = pos;
+    match axis {
+        Axis::EW => {
+            let next = rx as i32 + delta;
+            (0..=u16::MAX as i32)
+                .contains(&next)
+                .then_some((next as u16, ry))
+        }
+        Axis::NS => {
+            let next = ry as i32 + delta;
+            (0..=u16::MAX as i32)
+                .contains(&next)
+                .then_some((rx, next as u16))
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn blow_up_bridge_cell_fallout(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    rx: u16,
+    ry: u16,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    frame_effects: &mut FrameEffects<'_>,
+) {
+    publish_bridge_cell_fallout(
+        sim,
+        rules,
+        PendingBridgeCell {
+            point: (rx as i16, ry as i16),
+            corrected_deck_level: None,
+        },
+        overlay_registry,
+        frame_effects,
+    );
+}
+
+fn publish_bridge_cell_fallout(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    collapse: PendingBridgeCell,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    frame_effects: &mut FrameEffects<'_>,
+) {
+    let (rx, ry) = (collapse.point.0 as u16, collapse.point.1 as u16);
+    kill_ground_occupants_at(sim, rules, rx, ry, overlay_registry, frame_effects);
+    drop_in_bridge_deck_entities(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        rx,
+        ry,
+        super::UninitContext::new(rules).with_effects(frame_effects),
+    );
+
+    sim.pending_bridge_collapses.append(collapse);
+    let mut one_cell = BTreeSet::new();
+    one_cell.insert((rx, ry));
+    spawn_bridge_debris(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &sim.bridge_explosions,
+        &sim.metallic_debris,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
+        rules,
+        &one_cell,
+        collapse.corrected_deck_level,
+    );
+}
+
+pub(super) fn kill_ground_occupants_at(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    rx: u16,
+    ry: u16,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    frame_effects: &mut FrameEffects<'_>,
+) {
+    ground_fallout::apply(sim, rules, overlay_registry, rx, ry, frame_effects);
+}
+
+pub(crate) fn invalidate_bridge_zones(
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    bridge_state: &mut Option<BridgeRuntimeState>,
+    query: (i16, i16),
+) -> bool {
+    let (Some(bridges), Some(terrain)) = (bridge_state.as_mut(), resolved_terrain.as_ref()) else {
+        return false;
+    };
+    bridges.invalidate_bridge_zones(terrain, query)
+}
+
+pub(crate) fn publish_bridge_navigation(
+    playfield_bounds: Option<PlayfieldBounds>,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
+    terrain: Option<&ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    rules: &RuleSet,
+) {
+    let _ = rebuild_dynamic_navigation(
+        playfield_bounds,
+        entities,
+        interner,
+        zone_grid_slot,
+        path_grid_slot,
+        structure_navigation_cells,
+        terrain,
+        bridge_state,
+        overlays,
+        rules,
+    );
+}
+
+fn spawn_bridge_debris(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    bridge_explosions: &Vec<crate::sim::intern::InternedId>,
+    metallic_debris: &Vec<crate::sim::intern::InternedId>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    cells: &BTreeSet<(u16, u16)>,
+    retained_deck_level: Option<i16>,
+) {
+    let explosion_count = bridge_explosions.len() as u32;
+    let metallic_count = metallic_debris.len() as u32;
+    if explosion_count == 0 {
+        return;
+    }
+    for &(rx, ry) in cells {
+        let outer_draw = rng.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+        if outer_draw >= BRIDGE_DEBRIS_OUTER_GATE {
+            continue;
+        }
+
+        let level = resolved_terrain
+            .as_ref()
+            .map(|terrain| terrain.collapse_animation_level(rx as i16, ry as i16))
+            .unwrap_or(0);
+        let z = retained_deck_level.map_or_else(
+            || i32::from(level) * LEPTONS_PER_LEVEL as i32 + BRIDGE_DECK_HEIGHT_LEPTONS,
+            |deck| i32::from(deck) * LEPTONS_PER_LEVEL as i32,
+        );
+        let coord = bridge_jittered_coord(&mut *rng, (rx as i16, ry as i16), z);
+        let metallic_draw = rng.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+        if metallic_draw < BRIDGE_METALLIC_GATE && metallic_count > 0 {
+            let slot = rng.next_range_u32(metallic_count) as usize;
+            let spawn = bridge_anim_spawn(metallic_debris[slot], coord, 0);
+            construct_bridge_anim(
+                object_placement_scope_depth,
+                substrate,
+                interner,
+                terrain_objects,
+                ore_growth_config,
+                ore_growth_state,
+                session,
+                rng,
+                native_unique_ids_slot,
+                lifecycle_test_events,
+                sounds,
+                projectiles,
+                waves,
+                resolved_terrain,
+                shared_cell_dummy,
+                overlay_grid,
+                smudge_grid_slot,
+                dirty_cells,
+                alpha_shapes,
+                rules,
+                spawn,
+            );
+        }
+
+        let delay = rng.next_range_u32_inclusive(1, 5) as u16;
+        let slot = rng.next_range_u32(explosion_count) as usize;
+        let spawn = bridge_anim_spawn(bridge_explosions[slot], coord, delay);
+        construct_bridge_anim(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            alpha_shapes,
+            rules,
+            spawn,
+        );
+    }
+}
+
+const BRIDGE_ANIM_DRAW_FLAGS: u32 = 0x600;
+
+struct BridgeAnimSpawn {
+    descriptor: crate::sim::components::AnimClassSpawnDescriptor,
+    coord: AnimWorldCoord,
+}
+
+fn bridge_anim_spawn(type_name: InternedId, coord: AnimWorldCoord, delay: u16) -> BridgeAnimSpawn {
+    let (rx, ry, sub_x, sub_y, level) = coord.to_cell_sub_z();
+    BridgeAnimSpawn {
+        descriptor: crate::sim::components::AnimClassSpawnDescriptor {
+            delay,
+            loop_count: 1,
+            draw_flags: BRIDGE_ANIM_DRAW_FLAGS,
+            z_adjust: 0,
+            reverse: false,
+            ..crate::sim::components::AnimClassSpawnDescriptor::new(
+                type_name, rx, ry, sub_x, sub_y, level,
+            )
+        },
+        coord,
+    }
+}
+
+fn construct_bridge_anim(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    spawn: BridgeAnimSpawn,
+) {
+    if let Err(error) = spawn_anim_at_world(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        spawn.descriptor,
+        spawn.coord,
+    ) {
+
+        log::warn!("bridge anim did not construct: {error}");
+    }
+}
+
+fn spawn_walker_bridge_explosion(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    bridge_explosions: &Vec<crate::sim::intern::InternedId>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    rx: u16,
+    ry: u16,
+    z: u8,
+) {
+    if bridge_explosions.is_empty() {
+        return;
+    }
+    let coord = bridge_jittered_coord(
+        &mut *rng,
+        (rx as i16, ry as i16),
+        i32::from(z as i8) * LEPTONS_PER_LEVEL as i32,
+    );
+    let delay = rng.next_range_u32_inclusive(1, 5) as u16;
+    let slot = rng.next_range_u32(bridge_explosions.len() as u32) as usize;
+    construct_bridge_anim(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        bridge_anim_spawn(bridge_explosions[slot], coord, delay),
+    );
+}
+
+fn bridge_jittered_coord(rng: &mut SimRng, cell: (i16, i16), z: i32) -> AnimWorldCoord {
+    let x_draw = rng.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+    let y_draw = rng.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+    AnimWorldCoord {
+        x: bridge_jittered_axis(cell.0, x_draw),
+        y: bridge_jittered_axis(cell.1, y_draw),
+        z,
+    }
+}
+
+fn bridge_jittered_axis(cell: i16, draw: u32) -> i32 {
+    let scale = X87Chop53::load_f64(crate::util::native_random::RANDOM_RANGED_UNIT_SCALE)
+        .expect("finite native normalized random scale");
+    let half = X87Chop53::load_f64(NativeF64Bits::from_bits(0x3fe0_0000_0000_0000))
+        .expect("finite native one-half");
+    let normalized = X87Chop53::mul(X87Chop53::load_i32(draw as i32), scale);
+    let offset = X87Chop53::mul(X87Chop53::sub(normalized, half), X87Chop53::load_i32(50));
+    let center = i32::from(cell) * 256 + 128;
+    X87Chop53::ftol_i32_low_masked(X87Chop53::add(offset, X87Chop53::load_i32(center)))
+}
+
+fn drop_in_bridge_deck_entities(
+    playfield_bounds: Option<PlayfieldBounds>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &mut Houses,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &crate::sim::world::StructureNavigationCells,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    rx: u16,
+    ry: u16,
+    mut context: super::UninitContext<'_>,
+) {
+    use crate::sim::movement::locomotor::MovementLayer;
+    let mut next = substrate
+        .occupancy
+        .get(rx, ry)
+        .and_then(|cell| cell.first_on_layer(MovementLayer::Bridge));
+    while let Some(id) = next {
+        next = substrate
+            .occupancy
+            .get(rx, ry)
+            .and_then(|cell| cell.next_on_layer(MovementLayer::Bridge, id));
+        drop_as_bomb(
+            playfield_bounds,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            session,
+            fog,
+            lifecycle_test_events,
+            houses,
+            zone_grid_slot,
+            path_grid_slot,
+            structure_navigation_cells,
+            resolved_terrain,
+            overlay_grid,
+            power_states,
+            triggers,
+            id,
+            context.reborrow(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::bridge_facts::{BRIDGE_FLAG_DESTROYED_OR_RAMP, BRIDGE_FLAG_DIRECTION_ZERO};
+    use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
+    use crate::rules::locomotor_type::LocomotorKind;
+    use crate::sim::combat::Health;
+    use crate::sim::game_entity::GameEntity;
+    use crate::sim::intern::test_intern;
+    use crate::sim::movement::locomotor::{LocomotorState, MovementLayer};
+    use crate::sim::occupancy::CellListInsertion;
+
+    pub(super) fn seed_bridge_overlay(
+        resolved_terrain: Option<&ResolvedTerrainGrid>,
+        overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
+        cells: &[(u16, u16)],
+        overlay: u8,
+    ) {
+        let terrain = resolved_terrain.expect("seeded terrain");
+        let (width, height) = (terrain.width(), terrain.height());
+        let grid = overlay_grid
+            .get_or_insert_with(|| crate::sim::overlay_grid::OverlayGrid::new(width, height));
+        for &(x, y) in cells {
+            grid.cell_mut_for_test(x, y).overlay_id = Some(overlay);
+        }
+    }
+
+    fn overlay_lookup(cells: &[((u16, u16), u8)]) -> impl Fn(u16, u16) -> Option<u8> + '_ {
+        move |x, y| {
+            cells
+                .iter()
+                .find(|(cell, _)| *cell == (x, y))
+                .map(|(_, overlay)| *overlay)
+        }
+    }
+
+    pub(super) fn water_below_bridge_terrain(deck_level: u8) -> ResolvedTerrainGrid {
+        let mut cells = Vec::new();
+        for y in 0..=5u16 {
+            for x in 0..=5u16 {
+                let is_bridge = x == 5 && y == 5;
+                let mut cell = ResolvedTerrainCell {
+                    has_bridge_deck: is_bridge,
+                    bridge_walkable: is_bridge,
+                    bridge_transition: is_bridge,
+                    bridge_deck_level: if is_bridge { deck_level } else { 0 },
+                    ..crate::map::resolved_terrain::test_flat_cell(x, y)
+                };
+                if is_bridge {
+                    let water = crate::rules::terrain_rules::LandType::Water.as_index();
+                    cell.land_type = water;
+                    cell.base_land_type = water;
+                    cell.zone_type = crate::map::resolved_terrain::zone_class::WATER;
+                    cell.ground_walk_blocked = true;
+                    cell.base_ground_walk_blocked = true;
+                    cell.base_build_blocked = true;
+                }
+                cells.push(cell);
+            }
+        }
+        ResolvedTerrainGrid::from_cells(6, 6, cells)
+    }
+
+    fn drive_loco_on_bridge() -> LocomotorState {
+        let mut loco = LocomotorState::for_test_kind(LocomotorKind::Drive);
+        loco.set_layer_for_test(MovementLayer::Bridge);
+        loco
+    }
+
+    fn spawn_deck_unit(entities: &mut EntityStore) -> u64 {
+        let mut entity = GameEntity::new_at_frame_zero_for_test(
+            1,
+            5,
+            5,
+            3,
+            64,
+            test_intern("Americans"),
+            Health::new(256),
+            test_intern("MTNK"),
+            crate::map::entities::EntityCategory::Unit,
+            0,
+            5,
+            true,
+        );
+        entity.set_on_bridge(true);
+        entity.lifecycle.set_in_limbo_for_test(false);
+        entity.lifecycle.set_cell_marked_for_test(true);
+        entity.locomotor = Some(drive_loco_on_bridge());
+        entities.insert(entity);
+        1
+    }
+
+    #[test]
+    fn drop_in_keeps_a_falling_objects_z_and_it_falls_to_the_ground() {
+        let mut sim = Simulation::new();
+        *sim.resolved_terrain = Some(water_below_bridge_terrain(3));
+        let id = spawn_deck_unit(&mut sim.substrate.entities);
+        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        entity.position.set_exact_z_leptons_for_test(Some(1000));
+        entity.set_falling_down_for_test(true);
+        sim.substrate.occupancy.add(
+            5,
+            5,
+            id,
+            MovementLayer::Bridge,
+            None,
+            CellListInsertion::PrependNonBuilding,
+        );
+
+        drop_in_bridge_deck_entities(
+            sim.playfield_bounds(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.session,
+            &sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.houses,
+            &mut sim.zone_grid,
+            &mut sim.path_grid,
+            &sim.structure_navigation_cells,
+            &mut sim.resolved_terrain,
+            &mut sim.overlay_grid,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            5,
+            5,
+            super::super::UninitContext::default(),
+        );
+
+        let e = sim.substrate.entities.get(id).unwrap();
+        assert!(!e.on_bridge());
+        assert!(e.is_falling_down());
+        assert_eq!(e.position.exact_z_leptons(), Some(1000));
+        let mut frames = 0;
+        while !sim.advance_fall(
+            id,
+            -8,
+            crate::rules::ruleset::RuleSet::empty_for_test(),
+            &mut crate::sim::world::FrameEffects::default(),
+        ) {
+            frames += 1;
+            assert!(frames < 200, "the fall reaches the ground");
+        }
+        assert_eq!(
+            sim.substrate
+                .entities
+                .get(id)
+                .unwrap()
+                .position
+                .exact_z_leptons(),
+            Some(0)
+        );
+    }
+
+    fn bridge_explosion_rules() -> crate::rules::ruleset::RuleSet {
+        let ini = crate::rules::ini_parser::IniFile::from_str("");
+        let mut rules = crate::rules::ruleset::RuleSet::from_ini(&ini).expect("rules parse");
+        let mut art = crate::rules::art_data::ArtRegistry::from_ini(
+            &crate::rules::ini_parser::IniFile::from_str(
+                "[BRIDGEEXP1]\nTranslucent=yes\n[BRIDGEEXP2]\nTranslucent=yes\n",
+            ),
+        );
+        art.bind_anim_frame_count_for_test("BRIDGEEXP1", 8);
+        art.bind_anim_frame_count_for_test("BRIDGEEXP2", 8);
+        art.set_anim_sounds_for_test("BRIDGEEXP1", Some("Explosion06"), None);
+        art.set_anim_sounds_for_test("BRIDGEEXP2", Some("Explosion07"), None);
+        rules.replace_art_registry_for_test(art);
+        rules
+    }
+
+    fn bridge_explosion_anims<'w>(
+        anims: &'w AnimStore,
+        bridge_explosions: &'w Vec<crate::sim::intern::InternedId>,
+    ) -> Vec<&'w crate::sim::anim_class::AnimObject> {
+        anims
+            .iter()
+            .map(|(_, anim)| anim)
+            .filter(|anim| bridge_explosions.contains(&anim.type_id()))
+            .collect()
+    }
+
+    #[test]
+    fn cabhut_seed_canonicalization_follows_in_band_back_lanes() {
+        type Case<'a> = (
+            &'a [((u16, u16), u8)],
+            HutBridgeFamily,
+            (u16, u16, Axis),
+            &'a str,
+        );
+        let cases: [Case<'_>; 6] = [
+            (
+                &[((5, 4), 0xCD), ((5, 5), 0xCD)],
+                HutBridgeFamily::High,
+                (5, 5, Axis::EW),
+                "0xCD high range dispatches to CollapseBridge_EW_High, so the hut sweep must step X; \
+                 one in-band back lane and one off-band second back lane keeps the matched cell",
+            ),
+            (
+                &[((4, 5), 0xD6), ((5, 5), 0xD6)],
+                HutBridgeFamily::High,
+                (5, 5, Axis::NS),
+                "0xD6 high range dispatches to CollapseBridge_NS_High, so the hut sweep must step Y",
+            ),
+            (
+                &[((5, 4), 0x4A), ((5, 5), 0x4A)],
+                HutBridgeFamily::Low,
+                (5, 5, Axis::EW),
+                "0x4A low range dispatches to CollapseBridge_EW_Low, so the hut sweep must step X",
+            ),
+            (
+                &[((4, 5), 0x53), ((5, 5), 0x53)],
+                HutBridgeFamily::Low,
+                (5, 5, Axis::NS),
+                "0x53 low range dispatches to CollapseBridge_NS_Low, so the hut sweep must step Y",
+            ),
+            (
+                &[((5, 5), 0xCD)],
+                HutBridgeFamily::High,
+                (5, 6, Axis::EW),
+                "when no back lane is in the bridge band, DestroyBridgeFromCell shifts one cell forward",
+            ),
+            (
+                &[((5, 3), 0xCD), ((5, 4), 0xCD), ((5, 5), 0xCD)],
+                HutBridgeFamily::High,
+                (5, 4, Axis::EW),
+                "two in-band back probes shift the canonical seed one cell backward",
+            ),
+        ];
+        for (state, family, expected, why) in cases {
+            assert_eq!(
+                find_destroy_overlay_seed(&overlay_lookup(state), &[(5, 5)], family),
+                Some(expected),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn hut_collapse_walker_presentation_uses_scenario_only() {
+        let mut sim = Simulation::new();
+        let seed = 0x48A7_51DE_u64;
+        crate::sim::world::sim_state_access::initialize_random_number_system(
+            &mut sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.main_rng,
+            seed as u32,
+        );
+        *sim.resolved_terrain = Some(water_below_bridge_terrain(3));
+        seed_bridge_overlay(
+            sim.resolved_terrain.as_ref(),
+            &mut sim.overlay_grid,
+            &[(4, 3), (4, 4)],
+            0xE0,
+        );
+        *sim.bridge_state = Some(crate::sim::bridge_state::BridgeRuntimeState::default());
+        let bridge_explosion = sim.interner.intern("BRIDGEEXP1");
+        sim.bridge_explosions.push(bridge_explosion);
+
+        let before = crate::sim::world::sim_state_access::rng_state(
+            &sim.scenario_rng,
+            &sim.main_rng,
+            &sim.mapgen_rng,
+        );
+        let mut predicted = crate::sim::rng::SimRng::new(seed);
+        for _ in 0..3 {
+            predicted.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+            predicted.next_range_u32_inclusive(0, NORMALIZED_RNG_MAX_INCLUSIVE);
+            predicted.next_range_u32_inclusive(1, 5);
+            predicted.next_range_u32(1);
+        }
+
+        let rules = bridge_explosion_rules();
+        let collapsed = dispatch_bridge_collapse_from_hut(&mut sim, &rules, (4, 4));
+
+        assert!(
+            !collapsed,
+            "intermediate-only fixture must not add BlowUpBridge fallout draws"
+        );
+        assert_eq!(
+            sim.overlay_grid.as_ref().unwrap().cell(4, 4).overlay_id,
+            Some(0xE0),
+            "fixture must run the real hut dispatcher without a terminal transition"
+        );
+        let anims = bridge_explosion_anims(&sim.substrate.anims, &sim.bridge_explosions);
+        assert_eq!(
+            anims.len(),
+            3,
+            "one walker step must construct one explosion for each perpendicular cell"
+        );
+        for anim in &anims {
+
+            assert_eq!(anim.draw_flags(), 0x600);
+            assert_eq!(anim.z_adjust(), 0);
+            assert!((1..=5).contains(&anim.runtime().delay_remaining));
+            let (.., level) = anim.world_coord().to_cell_sub_z();
+            assert_eq!(
+                level, 0,
+                "walker explosions sit on the cell level, not the deck"
+            );
+        }
+        assert!(
+            sim.sound_events.is_empty(),
+            "a delayed anim plays its Report= when the delay expires, not at construction"
+        );
+        assert_eq!(
+            sim.scenario_rng.logical_state(),
+            predicted.logical_state(),
+            "hut walker presentation must consume exactly three jitter/delay/slot groups"
+        );
+        assert_eq!(
+            sim.main_rng.logical_state(),
+            before.main,
+            "hut walker presentation must not consume Main"
+        );
+        assert_eq!(
+            sim.mapgen_rng.logical_state(),
+            before.mapgen,
+            "hut walker presentation must not consume MapGen"
+        );
+    }
+
+    #[test]
+    fn dispatcher_in_band_cell_consumes_two_block_strength_draws() {
+        let mut sim = Simulation::new();
+        let seed = 0x0B11_D6E5_u64;
+        crate::sim::world::sim_state_access::initialize_random_number_system(
+            &mut sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.main_rng,
+            seed as u32,
+        );
+        let mut terrain = water_below_bridge_terrain(4);
+
+        terrain.cell_mut_for_test(5, 5).unwrap().final_tile_index = 1019;
+        terrain.test_set_high_bridge_rim_tiles(
+            crate::map::bridge_rim_tiles::HighBridgeRimTiles::from_ini(
+                1000,
+                b"[General]\nBridgeMiddle1=20\nBridgeMiddle2=40\n",
+            ),
+        );
+        *sim.resolved_terrain = Some(terrain);
+        seed_bridge_overlay(
+            sim.resolved_terrain.as_ref(),
+            &mut sim.overlay_grid,
+            &[(5, 5)],
+            0xCD,
+        );
+        *sim.bridge_state = Some(BridgeRuntimeState::default());
+
+        let bridge_strength = 1500i32;
+
+        let mut predicted = crate::sim::rng::SimRng::new(seed);
+        predicted.next_range_u32_inclusive(1, bridge_strength as u32);
+        predicted.next_range_u32_inclusive(1, bridge_strength as u32);
+
+        let event = BridgeDamageEvent {
+            rx: 5,
+            ry: 5,
+
+            damage: 0,
+            warhead_ref: crate::sim::intern::InternedId::default(),
+            is_ion_cannon: false,
+            impact_z_leptons: 0,
+        };
+        let rules = bridge_explosion_rules();
+        let _ = damage_dispatch::run(
+            &mut sim,
+            &[event],
+            bridge_strength,
+            &rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+
+        assert_eq!(
+            sim.scenario_rng.state(),
+            predicted.state(),
+            "in-band high cell must consume exactly 2 BridgeStrength draws (block A + block D)"
+        );
+    }
+
+    #[test]
+    fn the_hut_fallback_anchor_follows_the_starter_flags() {
+        let hut = (9, 10);
+        let grid = |cells: &[((u16, u16), u32)]| {
+            let mut terrain = crate::map::resolved_terrain::test_grid(
+                20,
+                20,
+                crate::map::resolved_terrain::test_flat_cell,
+            );
+            for &((x, y), flags) in cells {
+                terrain
+                    .cell_mut_for_test(x, y)
+                    .unwrap()
+                    .bridge_facts
+                    .raw_flags = flags;
+            }
+            terrain
+        };
+        let hut_fallback_anchor = |terrain: ResolvedTerrainGrid, hut| {
+            let mut sim = Simulation::new();
+            *sim.resolved_terrain = Some(terrain);
+            ramp_repair::hut_anchor(
+                &mut LiveCells::new(sim.resolved_terrain.as_ref(), sim.overlay_grid.as_ref()),
+                hut,
+            )
+            .expect("stamped structural starters carry +0x2C")
+        };
+        let ramp = BRIDGE_FLAG_DESTROYED_OR_RAMP;
+
+        let terrain = grid(&[(
+            (12, 10),
+            BRIDGE_FLAG_STRUCTURAL | BRIDGE_FLAG_ANCHOR_SELF | BRIDGE_FLAG_DIRECTION_ZERO,
+        )]);
+        assert_eq!(hut_fallback_anchor(terrain, hut), Some(((12, 10), 6)));
+
+        let mut terrain = grid(&[((12, 10), BRIDGE_FLAG_STRUCTURAL)]);
+        let anchor = terrain.native_cell_identity((13, 12));
+        terrain
+            .cell_mut_for_test(12, 10)
+            .unwrap()
+            .bridge_facts
+            .native_anchor = Some(anchor);
+        assert_eq!(hut_fallback_anchor(terrain, hut), Some(((13, 12), 0)));
+
+        let terrain = grid(&[
+            ((12, 10), ramp),
+            ((13, 10), ramp),
+            ((14, 10), ramp),
+            ((15, 10), ramp),
+        ]);
+        assert_eq!(hut_fallback_anchor(terrain, hut), Some(((14, 10), 0)));
+        let terrain = grid(&[
+            ((12, 10), ramp),
+            ((13, 10), ramp),
+            ((14, 10), ramp),
+            ((15, 10), ramp),
+            ((16, 10), ramp),
+        ]);
+        assert_eq!(hut_fallback_anchor(terrain, hut), None);
+
+        let terrain = grid(&[((12, 10), ramp | BRIDGE_FLAG_DIRECTION_ZERO)]);
+        assert_eq!(hut_fallback_anchor(terrain, hut), Some(((12, 9), 6)));
+
+        let terrain = grid(&[(
+            (12, 10),
+            BRIDGE_FLAG_ANCHOR_SELF | BRIDGE_FLAG_DIRECTION_ZERO,
+        )]);
+        assert_eq!(hut_fallback_anchor(terrain, hut), None);
+    }
+
+    #[test]
+    fn the_hut_fallback_walks_stop_at_ramp_and_end_tiles() {
+        let tiles = HighBridgeRimTiles::from_ini(
+            100,
+            b"[General]\nBridgeTopRight1=5\nBridgeBottomLeft1=7\n",
+        );
+        let mut terrain = crate::map::resolved_terrain::test_grid(
+            20,
+            20,
+            crate::map::resolved_terrain::test_flat_cell,
+        );
+
+        for (cell, tile, sub_tile) in [((10, 4), 104, 12), ((10, 6), 104, 12), ((10, 9), 106, 2)] {
+            let cell = terrain.cell_mut_for_test(cell.0, cell.1).unwrap();
+            cell.final_tile_index = tile;
+            cell.final_sub_tile = sub_tile;
+        }
+        let allocated: Vec<_> = (0..20)
+            .flat_map(|y| (0..20).map(move |x| (x, y)))
+            .filter(|&cell| cell != (10, 6))
+            .collect();
+        terrain.test_set_native_allocated_cells(&allocated);
+        let bounds = NativeStartBounds {
+            min_rx: 1,
+            min_ry: 1,
+            width: 18,
+            height: 18,
+        };
+
+        assert_eq!(
+            find_hut_fallback_ramp(&terrain, bounds, tiles, (10, 12), 0),
+            Some((10, 4)),
+            "the unallocated ramp tile at (10, 6) is stepped over"
+        );
+        assert_eq!(
+            find_hut_fallback_ramp(&terrain, bounds, tiles, (3, 12), 0),
+            None
+        );
+        assert_eq!(
+            find_hut_fallback_end(&terrain, bounds, tiles, (10, 4), 4),
+            Some(((10, 9), 106))
+        );
+        assert_eq!(
+            find_hut_fallback_end(&terrain, bounds, tiles, (3, 4), 4),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "slow; CI runs it"]
+    fn a_stock_bridgehead_hut_drops_its_bridge() {
+        let Some((root, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+            return;
+        };
+        for (map, hut, family) in [
+            ("Barrel.mmx", (65, 54), HutBridgeFamily::High),
+            ("Carville.mmx", (117, 107), HutBridgeFamily::Low),
+        ] {
+            let mut scene = crate::headless_scenario::load(&root, map, 0)
+                .unwrap_or_else(|error| panic!("{map}: {error}"));
+            let sim = &scene.runtime.simulation;
+            assert!(
+                sim.entities().values().any(|e| {
+                    (e.position.rx(), e.position.ry()) == hut
+                        && sim.resolve(e.type_ref()) == "CABHUT"
+                }),
+                "{map}: a CABHUT stands at {hut:?}"
+            );
+            let scan: Vec<_> = hut_destroy_5x5_scan(hut).collect();
+            assert_eq!(
+                choose_hut_bridge_family(
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &scan
+                ),
+                family,
+                "{map}"
+            );
+            assert_eq!(
+                find_destroy_overlay_seed(
+                    &|x, y| bridge_overlay_at(
+                        sim.resolved_terrain.as_ref(),
+                        sim.overlay_grid.as_ref(),
+                        x,
+                        y
+                    ),
+                    &scan,
+                    family
+                ),
+                None,
+                "{map}: the overlay scan finds no seed"
+            );
+            let (anchor, _) = ramp_repair::hut_anchor(
+                &mut LiveCells::new(sim.resolved_terrain.as_ref(), sim.overlay_grid.as_ref()),
+                (hut.0 as i16, hut.1 as i16),
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("{map}: a fallback anchor"));
+            let flags = |sim: &Simulation| {
+                let terrain = sim.resolved_terrain.as_ref().unwrap();
+                terrain.native_cell_flags(terrain.native_cell_identity(anchor))
+                    & (BRIDGE_FLAG_STRUCTURAL | BRIDGE_FLAG_DESTROYED_OR_RAMP)
+            };
+            assert_eq!(
+                flags(sim),
+                BRIDGE_FLAG_STRUCTURAL,
+                "{map}: the bridge stands"
+            );
+
+            let crate::sim::runtime::SimRuntime {
+                simulation,
+                resources,
+            } = &mut scene.runtime;
+            dispatch_bridge_collapse_from_hut_with_overlay_registry(
+                simulation,
+                &resources.rules,
+                hut,
+                &mut crate::sim::world::FrameEffects::default(),
+            );
+            assert_eq!(
+                flags(simulation),
+                BRIDGE_FLAG_DESTROYED_OR_RAMP,
+                "{map}: the span falls"
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_debris_requires_bridge_explosion_list() {
+        let mut sim = Simulation::new();
+        crate::sim::world::sim_state_access::initialize_random_number_system(
+            &mut sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.main_rng,
+            7,
+        );
+        let baseline_state = sim.scenario_rng.state();
+        *sim.resolved_terrain = Some(water_below_bridge_terrain(3));
+        let metallic_debris = sim.interner.intern("METALDEB1");
+        sim.metallic_debris.push(metallic_debris);
+        let rules = bridge_explosion_rules();
+
+        let mut cells = BTreeSet::new();
+        cells.insert((5, 5));
+        cells.insert((4, 5));
+        spawn_bridge_debris(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &sim.bridge_explosions,
+            &sim.metallic_debris,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            &rules,
+            &cells,
+            None,
+        );
+
+        assert_eq!(
+            sim.scenario_rng.state(),
+            baseline_state,
+            "no RNG draws when BridgeExplosion metadata is absent"
+        );
+        assert!(sim.substrate.anims.iter().next().is_none());
+    }
+
+    #[test]
+    fn bridge_collapse_kill_spares_airborne_units() {
+        let mut sim = Simulation::new();
+
+        let ground = GameEntity::new_at_frame_zero_for_test(
+            1,
+            5,
+            5,
+            0,
+            64,
+            sim.interner.intern("Americans"),
+            Health::new(256),
+            sim.interner.intern("MTNK"),
+            crate::map::entities::EntityCategory::Unit,
+            0,
+            5,
+            true,
+        );
+        sim.substrate.entities.insert(ground);
+
+        let mut air = GameEntity::new_at_frame_zero_for_test(
+            2,
+            5,
+            5,
+            12,
+            64,
+            sim.interner.intern("Americans"),
+            Health::new(256),
+            sim.interner.intern("ORCA"),
+            crate::map::entities::EntityCategory::Aircraft,
+            0,
+            5,
+            true,
+        );
+        let mut loco = drive_loco_on_bridge();
+        loco.set_layer_for_test(MovementLayer::Air);
+        air.locomotor = Some(loco);
+        air.set_on_bridge(false);
+        sim.substrate.entities.insert(air);
+
+        let retired = GameEntity::new_at_frame_zero_for_test(
+            3,
+            5,
+            5,
+            0,
+            0,
+            sim.interner.intern("Americans"),
+            Health::new(100),
+            sim.interner.intern("E1"),
+            crate::map::entities::EntityCategory::Infantry,
+            0,
+            5,
+            false,
+        );
+        sim.substrate.entities.insert(retired);
+        sim.uninit(3);
+        assert!(sim.substrate.entities.get(3).unwrap().health.current() > 0);
+
+        let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+            "[VehicleTypes]\n0=MTNK\n[MTNK]\nStrength=256\nArmor=heavy\n\
+             [CombatDamage]\nC4Warhead=Super\n[Warheads]\n0=Super\n[Super]\nInfDeath=1\n",
+        ))
+        .unwrap();
+        let ground = sim.substrate.entities.get_mut(1).unwrap();
+        ground.lifecycle.set_in_limbo_for_test(false);
+        ground.lifecycle.set_cell_marked_for_test(true);
+        sim.substrate.occupancy.add(
+            5,
+            5,
+            1,
+            MovementLayer::Ground,
+            None,
+            crate::sim::occupancy::CellListInsertion::PrependNonBuilding,
+        );
+        kill_ground_occupants_at(
+            &mut sim,
+            &rules,
+            5,
+            5,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+
+        let retired = sim.substrate.entities.get(3).unwrap();
+        assert_eq!(
+            retired.health.current(),
+            100,
+            "unlinked retired object is not a ground receiver"
+        );
+        assert!(!retired.lifecycle.object_alive());
+        assert_eq!(sim.substrate.pending_delete.object_ids(), vec![3, 1]);
+
+        let g = sim.substrate.entities.get(1).expect("ground unit present");
+        assert_eq!(g.health.current(), 0, "ground occupant is force-killed");
+        assert!(g.death.is_dying(), "ground occupant flagged dying");
+
+        let a = sim.substrate.entities.get(2).expect("aircraft present");
+        assert_eq!(
+            a.health.current(),
+            256,
+            "aircraft overflying the collapse cell must NOT be killed"
+        );
+        assert!(!a.death.is_dying(), "aircraft not flagged dying");
+    }
+}
+
+#[cfg(all(test, tests_sim_world_a_b))]
+#[path = "bridge_deck_tests.rs"]
+mod deck_tests;

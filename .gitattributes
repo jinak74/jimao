@@ -1,0 +1,16 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Keep maps, binary assets, and signed fixtures byte-for-byte.
+*.map -text !eol
+*.bin binary
+*.ico binary
+*.mix binary
+*.otf binary
+*.png binary
+*.ttf binary
+*.webp binary
+/src/app/updater/fixtures/*.json -text !eol
+/src/app/updater/fixtures/*.pub -text !eol
+/src/app/updater/fixtures/*.sig -text !eol

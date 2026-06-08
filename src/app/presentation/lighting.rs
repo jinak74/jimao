@@ -1,0 +1,1255 @@
+use crate::map::lighting::{
+    self, CellLightGrid, CellRelightProfile, LightingConfig, LightingProfileUnits, PointLight,
+};
+use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
+use crate::rules::ruleset::RuleSet;
+use crate::sim::world::Simulation;
+
+pub(crate) fn body_palette_light(
+    grid: &CellLightGrid,
+    cell: (u16, u16),
+    extra: i32,
+) -> crate::render::palette_light::PaletteLight {
+    let top = grid.cell_light_at(cell).map_or(1000, |l| l.top_scalar);
+    crate::render::palette_light::PaletteLight::color_scheme(
+        grid.color_scheme_rgb(),
+        top.wrapping_add(extra),
+    )
+}
+
+pub(crate) fn body_extra_light(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    rules: &RuleSet,
+    sim: &Simulation,
+    cells: Option<&NativeCellQuery<'_>>,
+) -> i32 {
+    use crate::map::entities::EntityCategory;
+    match entity.category() {
+        EntityCategory::Unit => {
+            use crate::map::bridge_facts::{
+                BRIDGE_FLAG_DIRECTION_ZERO, BRIDGE_FLAG_EXTRA_SIDE, BRIDGE_FLAG_STRUCTURAL,
+            };
+            use crate::sim::movement::{air_movement, ground_pose};
+
+            let extra = rules.general.extra_unit_light;
+            let Some(cells) = cells else {
+                return extra;
+            };
+
+            let location = entity.hud.location;
+            let (x, y) = (location.x, location.y);
+            let packed = (
+                crate::util::lepton::lepton_to_cell_packed(x),
+                crate::util::lepton::lepton_to_cell_packed(y),
+            );
+            let current = cells.lookup_world(x, y);
+            let flags = cells.flags(current);
+
+            let above_deck = || {
+                let height = entity.place.flight_height;
+                if entity.on_bridge() {
+                    height >= 0
+                } else if let Some(deck) = ground_pose::corrected_deck_z(cells.terrain(), current) {
+                    location.z >= deck
+                } else {
+                    height >= crate::util::lepton::BRIDGE_DECK_HEIGHT_LEPTONS
+                }
+            };
+            if flags & BRIDGE_FLAG_STRUCTURAL != 0 && above_deck() {
+
+                let direction = if flags & BRIDGE_FLAG_DIRECTION_ZERO != 0 {
+                    0
+                } else {
+                    6
+                };
+                let (dx, dy) = crate::util::direction::DIRECTION_DELTAS[direction];
+                let (cx, cy) = cells.coord(current);
+                let neighbor =
+                    cells.lookup((cx.wrapping_add(dx as i16), cy.wrapping_add(dy as i16)));
+                if cells.flags(neighbor) & BRIDGE_FLAG_STRUCTURAL != 0 {
+
+                    let level = sim
+                        .session()
+                        .lighting()
+                        .profile(sim.lighting_cell_profile())
+                        .level_units;
+                    return extra.wrapping_add(level.wrapping_mul(4));
+                }
+            }
+
+            let draw_cell = cells.lookup(packed);
+            if cells.flags(draw_cell) & BRIDGE_FLAG_EXTRA_SIDE != 0
+                && !air_movement::object_flight_predicate(
+                    entity.lifecycle.cell_marked(),
+                    || entity.place.flight_height,
+                    true,
+                )
+            {
+                extra.wrapping_sub(500)
+            } else {
+                extra
+            }
+        }
+        EntityCategory::Infantry => {
+            use crate::map::bridge_facts::BRIDGE_FLAG_EXTRA_SIDE;
+            use crate::sim::movement::ground_pose;
+
+            let extra = rules.general.extra_infantry_light;
+            let Some(cells) = cells else {
+                return extra;
+            };
+
+            let location = entity.hud.location;
+            let side = !entity.on_bridge()
+                && cells.flags(cells.lookup_world(location.x, location.y)) & BRIDGE_FLAG_EXTRA_SIDE
+                    != 0;
+            let height_arm = entity.on_bridge()
+                || (side
+                    && location.z
+                        > ground_pose::query_ground_height(cells, location)
+                            .unwrap_or(0)
+                            .wrapping_add(crate::util::lepton::BRIDGE_DECK_HEIGHT_LEPTONS / 2));
+            if height_arm {
+
+                let height = entity.place.flight_height;
+                let level = sim
+                    .session()
+                    .lighting()
+                    .profile(sim.lighting_cell_profile())
+                    .level_units;
+                extra.wrapping_add(
+                    (height / (crate::util::lepton::BRIDGE_DECK_HEIGHT_LEPTONS / 2))
+                        .wrapping_mul(level),
+                )
+            } else if side {
+                extra.wrapping_sub(500)
+            } else {
+                extra
+            }
+        }
+        EntityCategory::Aircraft => aircraft_extra_light(
+            rules.general.extra_aircraft_light,
+            entity.place.flight_height,
+            crate::sim::superweapon::lightning_storm::raging(sim.lightning_storm()),
+            &sim.session().lighting(),
+        ),
+        _ => 0,
+    }
+}
+
+pub(crate) fn aircraft_extra_light(
+    extra_aircraft_light: i32,
+    height: i32,
+    storm: bool,
+    scenario: &crate::sim::scenario_session::ScenarioLightingState,
+) -> i32 {
+    let level = if storm {
+        scenario.ion().level_units
+    } else {
+        scenario.normal().level_units
+    };
+    let levels = height / (2 * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS);
+    extra_aircraft_light.wrapping_add(levels.wrapping_mul(level))
+}
+
+pub(crate) fn building_palette_light(
+    grid: &CellLightGrid,
+    cell: (u16, u16),
+    coords_cell: (u16, u16),
+    art: Option<&crate::rules::art_data::ArtEntry>,
+    gate_branch: bool,
+) -> crate::render::palette_light::PaletteLight {
+    use crate::render::palette_light::PaletteLight;
+    if art.is_some_and(|a| a.terrain_palette) {
+        return PaletteLight::cell(grid, coords_cell, false);
+    }
+    let top = grid.cell_light_at(cell).map_or(1000, |l| l.top_scalar);
+    let extra = match art {
+        Some(art) if !gate_branch => i32::from(art.extra_light as i16),
+        _ => 0,
+    };
+    PaletteLight::color_scheme(grid.color_scheme_rgb(), top.wrapping_add(extra))
+}
+
+pub(crate) fn anim_palette_light(
+    grid: &CellLightGrid,
+    cell: (u16, u16),
+    config: Option<&crate::rules::art_data::AnimTypeRuntimeConfig>,
+    cell_drawer: bool,
+    remap: Option<&crate::sim::anim_class::AnimRemap>,
+    retained_intensity: i32,
+) -> crate::render::palette_light::PaletteLight {
+    use crate::render::palette_light::PaletteLight;
+    let brightness = if config.is_some_and(|c| c.use_normal_light) {
+        1000
+    } else if !cell_drawer && remap.is_some() {
+
+        retained_intensity
+    } else {
+        grid.cell_light_at(cell).map_or(1000, |l| {
+            if cell_drawer {
+                l.common_scalar
+            } else {
+                l.top_scalar
+            }
+        })
+    };
+    if cell_drawer {
+        PaletteLight::cell(grid, cell, false).with_brightness(brightness)
+    } else if remap.is_some() {
+
+        PaletteLight::color_scheme(grid.color_scheme_rgb(), brightness)
+    } else if config.is_some_and(|c| c.alt_palette) {
+
+        PaletteLight::new([1000; 3], 1, brightness, true)
+    } else {
+        PaletteLight::plain(53, brightness)
+    }
+}
+
+fn rgb565_word([red, green, blue]: [u8; 3]) -> u16 {
+    (u16::from(blue) >> 3) | ((u16::from(green) >> 2) << 5) | ((u16::from(red) >> 3) << 11)
+}
+
+#[cfg(feature = "phobos")]
+fn tint_bucket(
+    owner: crate::sim::intern::InternedId,
+    viewer: Option<crate::sim::intern::InternedId>,
+    allied: impl FnOnce() -> bool,
+) -> crate::rules::phobos_shields::AffectedHouse {
+    use crate::rules::phobos_shields::AffectedHouse;
+    match viewer {
+        Some(viewer) if viewer == owner => AffectedHouse::OWNER,
+        Some(_) if allied() => AffectedHouse::ALLIES,
+        _ => AffectedHouse::ENEMIES,
+    }
+}
+
+pub(crate) fn shield_tint(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    simulation: &Simulation,
+    rules: &RuleSet,
+) -> (u16, i32) {
+    #[cfg(feature = "phobos")]
+    {
+        let Some(shield) = entity.shield().filter(|shield| shield.is_active()) else {
+            return (0, 0);
+        };
+        let Some(shield_type) = rules.shield_type(shield.type_name()) else {
+            return (0, 0);
+        };
+        if !shield_type.has_tint() {
+            return (0, 0);
+        }
+        let bucket = viewer_bucket(entity, simulation);
+        if !shield_type.tint_visible_to_houses().contains(bucket) {
+            return (0, 0);
+        }
+        let word = shield_type
+            .tint_color()
+            .map_or(0, |(red, green, blue)| rgb565_word([red, green, blue]));
+        let intensity = (shield_type.tint_intensity() * 1000.0) as i32;
+        (word, intensity)
+    }
+    #[cfg(not(feature = "phobos"))]
+    {
+        let _ = (entity, simulation, rules);
+        (0, 0)
+    }
+}
+
+#[cfg(feature = "phobos")]
+fn viewer_bucket(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    simulation: &Simulation,
+) -> crate::rules::phobos_shields::AffectedHouse {
+    let owner = entity.owner();
+    tint_bucket(owner, simulation.session().current_house(), || {
+        let Some(viewer) = simulation.session().current_house() else {
+            return false;
+        };
+        crate::map::houses::is_allied_with(
+            simulation.house_alliances().as_map(),
+            simulation.interner().resolve(owner),
+            simulation.interner().resolve(viewer),
+        )
+    })
+}
+
+#[cfg(feature = "phobos")]
+pub(crate) fn attach_effect_tint(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    simulation: &Simulation,
+    rules: &RuleSet,
+) -> (u16, i32) {
+    let mut word = 0;
+    let mut intensity = 0;
+    let list = entity.phobos_attach_effects();
+    if list.is_empty() {
+        return (word, intensity);
+    }
+    let bucket = viewer_bucket(entity, simulation);
+    let effects = rules.attach_effect_types().types();
+
+    let mut seen_types: Vec<usize> = Vec::new();
+    let mut cumulative_tints: Vec<(usize, [u8; 3], f64)> = Vec::new();
+    for instance in list.instances() {
+        let Some(effect) = effects.get(instance.type_index) else {
+            continue;
+        };
+        if !instance.is_active(instance.is_self_owned()) || !effect.has_tint() {
+            continue;
+        }
+        if !effect.tint_visible_to_houses.contains(bucket) {
+            continue;
+        }
+        let instance_intensity = (effect.tint_intensity * 1000.0) as i32;
+        if !effect.cumulative {
+            word |= effect.tint_color.map_or(0, rgb565_word);
+            intensity += instance_intensity;
+            continue;
+        }
+        if !effect.tint_cumulative {
+            if seen_types.contains(&instance.type_index) {
+                continue;
+            }
+            seen_types.push(instance.type_index);
+            word |= effect.tint_color.map_or(0, rgb565_word);
+            intensity += instance_intensity;
+            continue;
+        }
+        let Some(color) = effect.tint_color.filter(|color| *color != [0, 0, 0]) else {
+
+            intensity += instance_intensity;
+            continue;
+        };
+        if let Some(entry) = cumulative_tints
+            .iter_mut()
+            .find(|entry| entry.0 == instance.type_index)
+        {
+            entry.1 = [
+                entry.1[0].saturating_add(color[0]),
+                entry.1[1].saturating_add(color[1]),
+                entry.1[2].saturating_add(color[2]),
+            ];
+            entry.2 += effect.tint_intensity;
+        } else {
+            cumulative_tints.push((instance.type_index, color, effect.tint_intensity));
+        }
+    }
+    for (_, color, intensity_sum) in cumulative_tints {
+        word |= rgb565_word(color);
+        intensity += (intensity_sum * 1000.0) as i32;
+    }
+    (word, intensity)
+}
+
+pub(crate) fn custom_tint(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    simulation: &Simulation,
+    rules: &RuleSet,
+) -> (u16, i32) {
+    let base = shield_tint(entity, simulation, rules);
+    #[cfg(feature = "phobos")]
+    let base = {
+        let (effect_word, effect_intensity) = attach_effect_tint(entity, simulation, rules);
+        (base.0 | effect_word, base.1 + effect_intensity)
+    };
+    base
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TechnoDraw {
+    Shape,
+    Voxel,
+}
+
+pub(crate) fn techno_effect_light(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    sim: &Simulation,
+    rules: Option<&RuleSet>,
+    draw: TechnoDraw,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    let custom = rules.map_or(0, |rules| custom_tint(entity, sim, rules).1);
+    let curtain_extra = curtain_extra_tint(
+        rules,
+        entity.invulnerability.as_ref().map(|state| state.kind()),
+    );
+    techno_effect_light_at(
+        entity,
+        tint,
+        light,
+        sim.session().binary_frame(),
+        entity.place.airstrike_tint_active,
+        custom,
+        curtain_extra,
+        draw,
+    )
+}
+
+pub(crate) fn building_anim_light(
+    building: &crate::app::presentation::frame::ObjectRecord,
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    sim: &Simulation,
+    rules: Option<&RuleSet>,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    let custom = rules.map_or(0, |rules| custom_tint(building, sim, rules).1);
+    let (tint, light) = if let Some(sample) = building.building_art.tint_sample() {
+        effect_light(
+            tint,
+            light,
+            TintLightState {
+                building: true,
+                custom_before_effects: false,
+                flashed: sample.flashed(),
+                curtain: sample.invulnerability(),
+                curtain_extra: curtain_extra_tint(
+                    rules,
+                    sample.invulnerability().map(|state| state.kind()),
+                ),
+                airstrike: sample.airstrike(),
+                airstrike_active: sample.airstrike_active(),
+                frame: sample.frame(),
+                custom_intensity: custom,
+            },
+        )
+    } else {
+        let curtain_extra = curtain_extra_tint(
+            rules,
+            building.invulnerability.as_ref().map(|state| state.kind()),
+        );
+        techno_effect_light_at(
+            building,
+            tint,
+            light,
+            sim.session().binary_frame().wrapping_sub(1),
+            building.place.airstrike_tint_active,
+            custom,
+            curtain_extra,
+            TechnoDraw::Shape,
+        )
+    };
+    (tint, light.with_brightness(light.brightness() & 0xFFFF))
+}
+
+fn techno_effect_light_at(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    frame: u32,
+    airstrike_active: bool,
+    custom_intensity: i32,
+    curtain_extra: i32,
+    draw: TechnoDraw,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    effect_light(
+        tint,
+        light,
+        TintLightState {
+            building: entity.category() == crate::map::entities::EntityCategory::Structure,
+            custom_before_effects: matches!(draw, TechnoDraw::Voxel)
+                && entity.category() != crate::map::entities::EntityCategory::Unit,
+            flashed: entity.flashing.flashed(),
+            curtain: entity.invulnerability.as_ref(),
+            curtain_extra,
+            airstrike: &entity.airstrike_tint,
+            airstrike_active,
+            frame,
+            custom_intensity,
+        },
+    )
+}
+
+fn curtain_extra_tint(
+    rules: Option<&RuleSet>,
+    kind: Option<crate::sim::superweapon::invulnerability::InvulnKind>,
+) -> i32 {
+    #[cfg(feature = "phobos")]
+    if let (Some(rules), Some(kind)) = (rules, kind) {
+        let globals = rules.invulnerability_globals();
+        let extra = match kind {
+            crate::sim::superweapon::invulnerability::InvulnKind::IronCurtain => {
+                globals.iron_curtain_extra_tint
+            }
+            crate::sim::superweapon::invulnerability::InvulnKind::ForceShield => {
+                globals.force_shield_extra_tint
+            }
+        };
+        return (extra * 1000.0) as i32;
+    }
+    let _ = (rules, kind);
+    0
+}
+
+struct TintLightState<'a> {
+    building: bool,
+
+    custom_before_effects: bool,
+    flashed: bool,
+    curtain: Option<&'a crate::sim::superweapon::invulnerability::InvulnerabilityState>,
+
+    curtain_extra: i32,
+    airstrike: &'a crate::sim::superweapon::airstrike_tint::AirstrikeTintState,
+    airstrike_active: bool,
+    frame: u32,
+    custom_intensity: i32,
+}
+
+fn effect_light(
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    state: TintLightState<'_>,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    let intensity = light.brightness();
+    let flashed = if !state.flashed {
+        intensity
+    } else if state.building {
+        if intensity <= 1500 {
+            intensity.wrapping_add(500)
+        } else {
+            intensity.wrapping_sub(500)
+        }
+    } else if intensity <= 1500 {
+        2000
+    } else {
+        500
+    };
+    let flashed = if state.custom_before_effects {
+        flashed.wrapping_add(state.custom_intensity)
+    } else {
+        flashed
+    };
+    let curtained =
+        crate::sim::superweapon::invulnerability::is_invulnerable(state.curtain, state.frame);
+    let tinted = if curtained || (state.building && state.airstrike_active) {
+        let iron = state.curtain.map_or(flashed, |curtain| {
+            curtain
+                .effect_tint_intensity(flashed, state.frame as i32)
+                .wrapping_add(state.curtain_extra)
+        });
+        state
+            .airstrike
+            .effect_tint_intensity(iron, state.frame as i32)
+    } else {
+        flashed
+    };
+    let tinted = if state.custom_before_effects {
+        tinted
+    } else {
+        tinted.wrapping_add(state.custom_intensity)
+    };
+    with_intensity(tint, light, tinted)
+}
+
+pub(crate) fn unit_voxel_effect_light(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    rules: Option<&RuleSet>,
+    sim: &Simulation,
+    frame: u32,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    let mut light = light;
+    let category = entity.category();
+    if category == crate::map::entities::EntityCategory::Unit
+        || category == crate::map::entities::EntityCategory::Aircraft
+    {
+
+        let word = rules.map_or(0, |rules| {
+            let class = if category == crate::map::entities::EntityCategory::Unit {
+                let curtain = if crate::sim::superweapon::invulnerability::is_invulnerable(
+                    entity.invulnerability.as_ref(),
+                    frame,
+                ) {
+                    rules
+                        .color_add
+                        .rgb565_word(rules.general.iron_curtain_color)
+                } else {
+                    0
+                };
+                let berserk = if entity.berserk.is_active() {
+                    rules.color_add.rgb565_word(rules.general.berserk_color)
+                } else {
+                    0
+                };
+                curtain | berserk
+            } else {
+                0
+            };
+            class | custom_tint(entity, sim, rules).0
+        });
+        light = light.with_colour_word(light.colour_word() | word);
+    }
+    if category == crate::map::entities::EntityCategory::Unit
+        && rules.is_some_and(|rules| rules.ares())
+    {
+        use crate::rules::ares_cloak_power::DeactivateDim;
+        let kind = if entity.emp_remaining() > 0 {
+            DeactivateDim::Emp
+        } else if !entity.deactivated.is_offline() {
+            return (tint, light);
+        } else if rules.is_some() && !entity.place.ares_operated {
+            DeactivateDim::Operator
+        } else {
+            DeactivateDim::Powered
+        };
+        let factor = rules.map_or_else(
+            || {
+                crate::rules::ares_cloak_power::CloakPowerGlobalRules::default()
+                    .deactivate_dim(kind)
+            },
+            |rules| rules.ares_cloak_power().deactivate_dim(kind),
+        );
+        let product = f64::from(light.brightness()) * factor;
+        let intensity = if product.is_finite() && product.abs() < 2_147_483_648.0 {
+            product.trunc() as i32
+        } else {
+            i32::MIN
+        };
+        return with_intensity(tint, light, intensity);
+    }
+    if entity.deactivated.is_offline() {
+        with_intensity(tint, light, light.brightness() / 2)
+    } else {
+        (tint, light)
+    }
+}
+
+fn with_intensity(
+    tint: [f32; 3],
+    light: crate::render::palette_light::PaletteLight,
+    intensity: i32,
+) -> ([f32; 3], crate::render::palette_light::PaletteLight) {
+    let current = light.brightness();
+    let ratio = if current == 0 {
+        1.0
+    } else {
+        intensity as f32 / current as f32
+    };
+    (
+        tint.map(|channel| channel * ratio),
+        light.with_brightness(intensity),
+    )
+}
+
+pub(crate) fn shp_colour_word(
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    sim: &Simulation,
+    rules: &RuleSet,
+    shrouded: impl FnOnce() -> bool,
+) -> u16 {
+
+    let custom_word = custom_tint(entity, sim, rules).0;
+    match entity.category() {
+        crate::map::entities::EntityCategory::Infantry => {
+            let berserk = if entity.berserk.is_active() && !shrouded() {
+                rules.color_add.rgb565_word(rules.general.berserk_color)
+            } else {
+                0
+            };
+            return berserk | custom_word;
+        }
+        crate::map::entities::EntityCategory::Structure => {}
+        _ => return custom_word,
+    }
+    let shielded = entity.invulnerability.as_ref().is_some_and(|curtain| {
+        curtain.kind() == crate::sim::superweapon::invulnerability::InvulnKind::ForceShield
+            && crate::sim::superweapon::invulnerability::is_invulnerable(
+                Some(curtain),
+                sim.session().binary_frame(),
+            )
+    });
+    let marked = entity.has_airstrike_marker();
+    if !(shielded || marked) || shrouded() {
+        return custom_word;
+    }
+    let shield = if shielded {
+        rules
+            .color_add
+            .rgb565_word(rules.general.force_shield_color)
+    } else {
+        0
+    };
+    let laser = if marked {
+
+        #[cfg(feature = "phobos")]
+        let word = rules
+            .color_add
+            .phobos_word(entity.place.airstrike_laser_target_color);
+        #[cfg(not(feature = "phobos"))]
+        let word = rules
+            .color_add
+            .rgb565_word(rules.general.laser_target_color);
+        word
+    } else {
+        0
+    };
+    shield | laser | custom_word
+}
+
+use crate::sim::light_sources::{LightingEvent, PaletteUpdate};
+use crate::sim::scenario_session::ScenarioLightingState;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone)]
+pub(crate) struct MatchLighting {
+    grid: CellLightGrid,
+    config: LightingConfig,
+
+    buildings: BTreeMap<u64, PointLight>,
+
+    radiation: BTreeMap<(u16, u16), PointLight>,
+    profile: CellRelightProfile,
+
+    scenario: Option<ScenarioLightingState>,
+    detail_level: u32,
+
+    anim_intensities: BTreeMap<u64, i32>,
+
+    heights: BTreeMap<(u16, u16), u8>,
+    global_cells: Vec<(u16, u16)>,
+    dimensions: [u16; 2],
+
+    theater: Option<String>,
+}
+
+impl Default for MatchLighting {
+    fn default() -> Self {
+        Self {
+            grid: CellLightGrid::new(),
+            config: LightingConfig::default(),
+            buildings: BTreeMap::new(),
+            radiation: BTreeMap::new(),
+            profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
+            scenario: None,
+            detail_level: 2,
+            anim_intensities: BTreeMap::new(),
+            heights: BTreeMap::new(),
+            global_cells: Vec::new(),
+            dimensions: [0; 2],
+            theater: None,
+        }
+    }
+}
+
+impl MatchLighting {
+    pub(crate) fn saved_config(&self) -> &LightingConfig {
+        &self.config
+    }
+
+    pub(crate) fn grid(&self) -> &CellLightGrid {
+        &self.grid
+    }
+
+    pub(crate) fn anim_intensities(&self) -> &BTreeMap<u64, i32> {
+        &self.anim_intensities
+    }
+
+    pub(crate) fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
+        self.anim_intensities = saved.into_iter().collect();
+    }
+
+    pub(crate) fn saved_at(
+        mut self,
+        sim: &Simulation,
+    ) -> (lighting::SavedCellLighting, Vec<(u64, i32)>) {
+        if let Some(terrain) = sim.resolved_terrain() {
+            self.apply_events(terrain, sim.lighting_sources().pending());
+        }
+        let cells = self.grid.saved_local_lighting();
+        let anims = self
+            .anim_intensities
+            .into_iter()
+            .filter(|(id, _)| sim.anim(*id).is_some())
+            .collect();
+        (cells, anims)
+    }
+
+    pub(crate) fn install(
+        &mut self,
+        mut grid: CellLightGrid,
+        config: LightingConfig,
+        detail_level: u32,
+        live: Option<(&ResolvedTerrainGrid, &Simulation)>,
+        initial_events: Option<&[LightingEvent]>,
+    ) {
+        let saved = grid.take_saved_local_lighting();
+        *self = Self {
+            grid,
+            config,
+            detail_level: detail_level.min(2),
+            ..Self::default()
+        };
+        self.profile = lighting::normal_profile_units(&self.config).into();
+        if let Some((terrain, sim)) = live {
+            self.theater = Some(sim.session().theater().to_owned());
+            let mut view = derive_lighting_view(&self.config, Some(sim), detail_level);
+            if initial_events.is_some() {
+
+                view.point_lights.clear();
+            }
+            self.grid = build_lighting_grid_from_view(terrain, &view);
+            self.profile = view.profile;
+            self.scenario = Some(*sim.session().lighting());
+            self.heights = terrain
+                .iter()
+                .map(|cell| ((cell.rx, cell.ry), cell.level))
+                .collect();
+            self.dimensions = [terrain.width(), terrain.height()];
+            self.global_cells = sim.map_size_diamond().map_or_else(
+                || self.heights.keys().copied().collect(),
+                |(width, _)| lighting::native_lighting_cells(terrain, width).collect(),
+            );
+            if let Some(events) = initial_events {
+                self.apply_events(terrain, events);
+                self.refresh(terrain, sim, detail_level);
+            } else {
+                (self.buildings, self.radiation) = source_maps(sim);
+            }
+        }
+        if let Some((saved, normal_rgb)) = saved {
+            self.grid.apply_saved_local_lighting(&saved);
+            self.grid.restore_color_scheme_normal_rgb(normal_rgb);
+
+            self.grid.refresh_retained_scalars(
+                self.global_cells
+                    .iter()
+                    .filter_map(|cell| self.heights.get(cell).map(|height| (*cell, *height))),
+                self.profile.units,
+            );
+        }
+    }
+
+    pub(crate) fn apply_events(&mut self, terrain: &ResolvedTerrainGrid, events: &[LightingEvent]) {
+        let mut dirty = BTreeSet::new();
+        let mut rad_centers: Vec<(u16, u16)> = Vec::new();
+        for event in events {
+            match event {
+                LightingEvent::RetainAnimIntensity { anim, cell } => {
+                    self.commit_source_cells(terrain, &mut dirty);
+
+                    let intensity = cell
+                        .and_then(|cell| self.grid.cell_light_at(cell))
+                        .map_or(1000, |light| i32::from(light.top_scalar as i16));
+                    self.anim_intensities.insert(*anim, intensity);
+                }
+                LightingEvent::Building { id, source } => {
+                    let old = match source {
+                        Some(source) => self.buildings.insert(*id, source.clone()),
+                        None => self.buildings.remove(id),
+                    };
+                    self.queue_area(old.as_ref(), self.detail_level, &mut dirty);
+                    self.queue_area(source.as_ref(), self.detail_level, &mut dirty);
+                }
+                LightingEvent::Radiation { center, source } => {
+                    let old = match source {
+                        Some(source) => self.radiation.insert(*center, source.clone()),
+                        None => self.radiation.remove(center),
+                    };
+                    self.queue_area(old.as_ref(), 2, &mut dirty);
+                    self.queue_area(source.as_ref(), 2, &mut dirty);
+                    rad_centers.push(*center);
+                }
+                LightingEvent::CellLevels { cells } => {
+                    self.commit_source_cells(terrain, &mut dirty);
+                    for &(cell, level) in cells {
+                        if let Some(height) = self.heights.get_mut(&cell) {
+                            *height = level;
+                        }
+                    }
+                }
+                LightingEvent::Global {
+                    state,
+                    cell_profile,
+                    palette,
+                    constructor_rgb,
+                } => {
+                    self.commit_source_cells(terrain, &mut dirty);
+                    self.profile = scenario_profile(state, *cell_profile);
+                    match palette {
+                        PaletteUpdate::Preserve => {}
+                        PaletteUpdate::RestoreNormal => self.grid.set_alternate_rgb(None),
+                        PaletteUpdate::Normal(rgb) => self.grid.retint_normal_rgb(*rgb),
+                        PaletteUpdate::Alternate(rgb) => self.grid.set_alternate_rgb(Some(*rgb)),
+                    }
+
+                    self.grid.refresh_retained_scalars(
+                        self.global_cells.iter().filter_map(|cell| {
+                            self.heights.get(cell).map(|height| (*cell, *height))
+                        }),
+                        self.profile.units,
+                    );
+                    self.grid.set_constructor_alternate_rgb(*constructor_rgb);
+                    self.scenario = Some(*state);
+                }
+                LightingEvent::RelightProfile {
+                    cell_profile,
+                    constructor_rgb,
+                } => {
+                    self.commit_source_cells(terrain, &mut dirty);
+                    if let Some(state) = &self.scenario {
+                        self.profile = scenario_profile(state, *cell_profile);
+                    }
+                    self.grid.set_constructor_alternate_rgb(*constructor_rgb);
+                }
+            }
+        }
+        self.commit_source_cells(terrain, &mut dirty);
+
+        for center in rad_centers {
+            let source = self.radiation.get(&center);
+            log::debug!(
+                "lighting radiation {:?}: source={:?} cell={:?}",
+                center,
+                source.map(|source| (source.tint, source.intensity)),
+                self.grid.tint_at(center),
+            );
+        }
+    }
+
+    fn commit_source_cells(
+        &mut self,
+        _terrain: &ResolvedTerrainGrid,
+        dirty: &mut BTreeSet<(u16, u16)>,
+    ) {
+        if dirty.is_empty() {
+            return;
+        }
+        let heights = std::mem::take(dirty)
+            .into_iter()
+            .filter_map(|cell| self.heights.get(&cell).map(|height| (cell, *height)));
+        let sources = self
+            .buildings
+            .values()
+            .filter(|_| self.detail_level >= 2)
+            .chain(self.radiation.values())
+            .cloned()
+            .collect();
+
+        let mut update = lighting::DeferredCellLightRefresh::new_with_profile(
+            heights,
+            self.profile,
+            self.detail_level,
+            sources,
+        );
+        update.gather_all();
+        assert!(update.commit_into(&mut self.grid));
+    }
+
+    pub(crate) fn after_pass(
+        &mut self,
+        terrain: &ResolvedTerrainGrid,
+        sim: &Simulation,
+        detail_level: u32,
+    ) {
+        self.retire_disposed_anims(sim);
+        self.set_detail_level(terrain, sim, detail_level);
+    }
+
+    pub(crate) fn refresh(
+        &mut self,
+        terrain: &ResolvedTerrainGrid,
+        sim: &Simulation,
+        detail_level: u32,
+    ) {
+        self.retire_disposed_anims(sim);
+        let (buildings, radiation) = source_maps(sim);
+        let mut events = Vec::new();
+        for id in self
+            .buildings
+            .keys()
+            .chain(buildings.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+        {
+            if self.buildings.get(&id) != buildings.get(&id) {
+                events.push(LightingEvent::Building {
+                    id,
+                    source: buildings.get(&id).cloned(),
+                });
+            }
+        }
+        for center in self
+            .radiation
+            .keys()
+            .chain(radiation.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+        {
+            if self.radiation.get(&center) != radiation.get(&center) {
+                events.push(LightingEvent::Radiation {
+                    center,
+                    source: radiation.get(&center).cloned(),
+                });
+            }
+        }
+        let cell_profile = sim.lighting_cell_profile();
+        if self.scenario != Some(*sim.session().lighting()) {
+            events.push(LightingEvent::Global {
+                state: *sim.session().lighting(),
+                cell_profile,
+
+                palette: if self.scenario.as_ref().is_some_and(|previous| {
+                    previous.selected_profile() == sim.session().lighting().selected_profile()
+                }) {
+                    PaletteUpdate::Preserve
+                } else {
+                    PaletteUpdate::from_scenario(&sim.session().lighting())
+                },
+                constructor_rgb: sim.palette_constructor_rgb(),
+            });
+        } else if self.profile != scenario_profile(&sim.session().lighting(), cell_profile)
+            || self.grid.constructor_alternate_rgb() != sim.palette_constructor_rgb()
+        {
+            events.push(LightingEvent::RelightProfile {
+                cell_profile,
+                constructor_rgb: sim.palette_constructor_rgb(),
+            });
+        }
+        self.apply_events(terrain, &events);
+        self.set_detail_level(terrain, sim, detail_level);
+    }
+
+    fn retire_disposed_anims(&mut self, sim: &Simulation) {
+        self.anim_intensities
+            .retain(|id, _| sim.anim(*id).is_some());
+    }
+
+    pub(crate) fn set_detail_level(
+        &mut self,
+        terrain: &ResolvedTerrainGrid,
+        sim: &Simulation,
+        detail_level: u32,
+    ) {
+        if self.detail_level != detail_level.min(2) {
+            self.detail_level = detail_level.min(2);
+            self.grid.reset_cell_converts(sim.palette_constructor_rgb());
+            let mut dirty = self.global_cells.iter().copied().collect();
+            self.commit_source_cells(terrain, &mut dirty);
+        }
+    }
+
+    fn queue_area(
+        &self,
+        source: Option<&PointLight>,
+        detail: u32,
+        dirty: &mut BTreeSet<(u16, u16)>,
+    ) {
+        let Some(source) = source.filter(|source| source.active && source.detail && detail >= 2)
+        else {
+            return;
+        };
+        dirty.extend(
+            lighting::point_light_area_cells(
+                source,
+                self.dimensions[0],
+                self.dimensions[1],
+                |x, y| self.heights.get(&(x, y)).copied(),
+            )
+            .into_iter()
+            .map(|(cell, _)| cell),
+        );
+    }
+
+    pub(crate) fn normal_scheme_for_user_load(
+        &self,
+        outgoing: Option<&Simulation>,
+        incoming_theater: &str,
+    ) -> [i32; 3] {
+        if self.theater.as_deref() != Some(incoming_theater) {
+            return [1000; 3];
+        }
+        let mut current = self.clone();
+        if let Some(sim) = outgoing
+            && let Some(terrain) = sim.resolved_terrain()
+        {
+            current.apply_events(terrain, sim.lighting_sources().pending());
+        }
+        current.grid.color_scheme_normal_rgb()
+    }
+}
+
+pub(crate) fn validate_saved_lighting(
+    saved: &lighting::SavedCellLighting,
+    sim: &Simulation,
+) -> Result<(), crate::sim::snapshot::saved_local_view::SavedLocalViewError> {
+    use crate::sim::snapshot::saved_local_view::SavedLocalViewError;
+    let invalid = |field| SavedLocalViewError::InvalidLighting { field };
+    let terrain = sim.resolved_terrain().ok_or_else(|| invalid("terrain"))?;
+    let expected: BTreeSet<_> = terrain.iter().map(|cell| (cell.rx, cell.ry)).collect();
+    let mut seen = BTreeSet::new();
+    for &(cell, _scale16, additive, top) in &saved.cells {
+        if !seen.insert(cell)
+            || !(0..=2000).contains(&top)
+            || i32::from(additive as i16) != additive
+        {
+            return Err(invalid("Cell scalar"));
+        }
+    }
+    if seen != expected {
+        return Err(invalid("Cell allocation"));
+    }
+    Ok(())
+}
+
+fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<(u16, u16), PointLight>) {
+    (
+        sim.lighting_sources().buildings().clone(),
+        sim.radiation()
+            .sites()
+            .filter_map(|site| site.light_source().map(|source| (site.center(), source)))
+            .collect(),
+    )
+}
+
+fn scenario_profile(
+    state: &ScenarioLightingState,
+    cell_profile: crate::sim::scenario_session::ScenarioLightingProfile,
+) -> CellRelightProfile {
+    let cell = state.profile(cell_profile);
+    CellRelightProfile {
+        units: LightingProfileUnits {
+            ambient_percent: state.current_ambient(),
+            red_percent: state.normal().red_percent,
+            green_percent: state.normal().green_percent,
+            blue_percent: state.normal().blue_percent,
+            ground_units: cell.ground_units,
+            level_units: cell.level_units,
+        },
+        top_level_units: state.relight_top_level(cell_profile),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct DerivedLightingView {
+    pub(crate) profile: CellRelightProfile,
+    pub(crate) alternate_rgb: Option<[i32; 3]>,
+    pub(crate) constructor_rgb: Option<[i32; 3]>,
+    pub(crate) point_lights: Vec<PointLight>,
+    pub(crate) detail_level: u32,
+}
+
+pub(crate) fn derive_lighting_view(
+    lighting_config: &LightingConfig,
+    simulation: Option<&Simulation>,
+    detail_level: u32,
+) -> DerivedLightingView {
+    let profile = simulation.map_or_else(
+        || lighting::normal_profile_units(lighting_config).into(),
+        |sim| scenario_profile(&sim.session().lighting(), sim.lighting_cell_profile()),
+    );
+    let alternate_rgb = simulation.and_then(|sim| sim.session().lighting().alternate_rgb());
+
+    let building_lights = collect_live_building_lights(simulation, detail_level);
+    let radiation_lights = simulation
+        .map(|sim| {
+            sim.radiation()
+                .sites()
+                .filter_map(|site| site.light_source())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut point_lights = Vec::with_capacity(building_lights.len() + radiation_lights.len());
+    point_lights.extend(building_lights);
+    point_lights.extend(radiation_lights);
+
+    DerivedLightingView {
+        alternate_rgb,
+        constructor_rgb: simulation.and_then(Simulation::palette_constructor_rgb),
+        profile,
+        point_lights,
+        detail_level: detail_level.min(2),
+    }
+}
+
+pub(crate) fn build_lighting_grid_from_view(
+    resolved_terrain: &ResolvedTerrainGrid,
+    view: &DerivedLightingView,
+) -> CellLightGrid {
+    let mut grid = lighting::build_cell_light_grid_from_heights_and_units_with_detail(
+        resolved_terrain
+            .iter()
+            .map(|cell| ((cell.rx, cell.ry), cell.level)),
+        view.profile,
+        view.detail_level,
+    );
+    lighting::accumulate_point_lights(&mut grid, &view.point_lights);
+    grid.set_alternate_rgb(view.alternate_rgb);
+    grid.set_constructor_alternate_rgb(view.constructor_rgb);
+    grid
+}
+
+pub(crate) fn rebuild_lighting_grid_from_sim(
+    resolved_terrain: &ResolvedTerrainGrid,
+    lighting_config: &LightingConfig,
+    simulation: Option<&Simulation>,
+    detail_level: u32,
+) -> CellLightGrid {
+    let view = derive_lighting_view(lighting_config, simulation, detail_level);
+    build_lighting_grid_from_view(resolved_terrain, &view)
+}
+
+fn collect_live_building_lights(
+    simulation: Option<&Simulation>,
+    detail_level: u32,
+) -> Vec<PointLight> {
+    let Some(sim) = simulation else {
+        return Vec::new();
+    };
+    sim.lighting_sources()
+        .buildings()
+        .values()
+        .filter(|source| source.active && source.detail && detail_level >= 2)
+        .cloned()
+        .collect()
+}
+
+#[cfg(all(test, tests_app_presentation))]
+#[path = "curtain_tint_tests.rs"]
+mod curtain_tint_tests;
+
+#[cfg(all(test, tests_app_presentation))]
+#[path = "lighting_tint_tests.rs"]
+mod tint_tests;
+
+#[cfg(all(test, tests_app_presentation))]
+#[path = "anim_lighting_tests.rs"]
+mod anim_lighting_tests;
+
+#[cfg(all(test, tests_app_presentation))]
+#[path = "unit_light_tests.rs"]
+mod unit_light_tests;
+
+#[cfg(all(test, tests_app_presentation))]
+#[path = "infantry_light_tests.rs"]
+mod infantry_light_tests;
+
+#[cfg(all(test, tests_app_presentation))]
+mod palette_producer_tests {
+    use super::*;
+    use crate::rules::ini_parser::IniFile;
+    use crate::sim::scenario_session::ScenarioLightingState;
+
+    #[test]
+    fn palette_producers_preserve_normalized_common_from_real_map_grid() {
+        let profile = lighting::parse_lighting_profiles(&IniFile::from_str(
+            "[Lighting]\nAmbient=1\nGround=0\nLevel=0\nRed=.24\nGreen=.48\nBlue=.80\n",
+        ))
+        .normal;
+        let grid = lighting::build_cell_light_grid_from_heights_and_units([((4, 7), 0)], profile);
+        let light = grid.cell_light_at((4, 7)).unwrap();
+
+        assert_eq!(light.rgb_key, [288, 576, 992]);
+        assert_eq!((light.top_scalar, light.common_scalar), (1000, 799));
+        let cell = crate::render::palette_light::PaletteLight::cell(&grid, (4, 7), false);
+        let unit = body_palette_light(&grid, (4, 7), 200);
+        assert_eq!((cell.rows(), cell.brightness()), (27, 799));
+        assert_eq!((unit.rows(), unit.brightness()), (53, 1200));
+        assert_eq!(unit.0[0] & 0x3ffff, 65535);
+    }
+
+}

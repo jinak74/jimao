@@ -1,0 +1,11 @@
+use super::draw_plan_lowering::{NativeDisplayOrder, PlannedObjects, lower_object_instances};
+use super::merge_passes::{ObjectDrawPhase, draw_native_object_pass};
+use crate::app::presentation::instances::{ShpInputs, build_shp_instances_from_inputs};
+use crate::map::{houses::HouseColorMap, lighting::CellLightGrid};
+use crate::render::batch::{BatchRenderer, DepthAxis, InstanceBufferPool};
+use crate::render::sprite_atlas::build_sprite_atlas;
+use crate::render::terrain_draw::TerrainDrawRenderer;
+use crate::render::terrain_draw_gpu_tests::{Gpu, camera, clear};
+use crate::render::voxel_image_cache::VoxelImageCache;
+use crate::rules::house_colors::NO_REMAP;
+use std::cell::RefCell;

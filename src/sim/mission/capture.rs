@@ -1,0 +1,151 @@
+use crate::map::entities::EntityCategory;
+use crate::rules::overlay_types::OverlayTypeRegistry;
+use crate::rules::ruleset::RuleSet;
+use crate::sim::combat::{TargetKind, veterancy};
+use crate::sim::components::NavTargetRef;
+use crate::sim::mission::authority::LiveReadyInputProvider;
+use crate::sim::mission::authority::mission_queue_exact;
+use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::ScatterFlags;
+use crate::sim::movement::assign_null_destination;
+use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::world::owner_is_human;
+use crate::sim::world::{FrameEffects, Simulation};
+
+pub(crate) fn mission_capture(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    registry: Option<&OverlayTypeRegistry>,
+    id: u64,
+    effects: &mut FrameEffects<'_>,
+) -> i32 {
+    let Some(entity) = sim.substrate.entities.get(id) else {
+        return 1;
+    };
+    let target = match entity.attack_target.target() {
+        Some(TargetKind::Entity(target)) => Some(target),
+        _ => None,
+    };
+    let building_target = target.filter(|&target| {
+        sim.substrate
+            .entities
+            .get(target)
+            .is_some_and(|object| object.category() == EntityCategory::Structure)
+    });
+    if let Some(building) = building_target
+        && entity.navigation.nav_com().is_none()
+        && entity.category() == EntityCategory::Infantry
+        && sim
+            .object_type(entity.type_ref(), rules)
+            .is_some_and(|object| {
+                veterancy::holds_c4(entity.veterancy.rank_kind(), object)
+                    || object.engineer
+                    || object.occupier
+                    || object.assaulter
+                    || object.infiltrate
+            })
+    {
+        let _ = sim.assign_destination_represented(
+            id,
+            Some(NavTargetRef::object(building)),
+            rules,
+            effects,
+        );
+    }
+
+    if sim
+        .substrate
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.navigation.nav_com().is_none())
+    {
+        crate::sim::world::enter_idle_mode(sim, id, rules, registry, effects);
+        let on_building = sim.substrate.entities.get(id).is_some_and(|entity| {
+            sim.substrate
+                .occupancy
+                .first_building_on_layer(
+                    entity.position.rx(),
+                    entity.position.ry(),
+                    MovementLayer::Ground,
+                )
+                .is_some()
+        });
+        if on_building
+            && let Err(cause) = sim.scatter(
+                id,
+                None,
+                ScatterFlags::new(true, false),
+                rules,
+                registry,
+                effects,
+            )
+        {
+            log::debug!("capturer {id} did not scatter off its building: {cause}");
+        }
+    }
+
+    let hunts = sim.substrate.entities.get(id).is_some_and(|entity| {
+        entity.attack_target.target().is_none()
+            && !owner_is_human(&sim.session, &sim.houses, entity.owner())
+            && !(entity.category() == EntityCategory::Infantry
+                && sim
+                    .object_type(entity.type_ref(), rules)
+                    .is_some_and(|object| object.occupier))
+    });
+    if hunts {
+        let _ = sim.assign_target_represented(id, None, rules, effects);
+        assign_null_destination(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            id,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, effects);
+        let now = sim.session.binary_frame();
+        let _ = mission_queue_exact(
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.interner,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            id,
+            MissionId::from_known(MissionType::Hunt),
+            0,
+            now,
+            &LiveReadyInputProvider { rules },
+        );
+    }
+    Simulation::mission_rate_epilogue_for(
+        &mut sim.scenario_rng,
+        &sim.substrate,
+        rules,
+        id,
+        MissionType::Capture,
+    )
+}
+
+#[cfg(all(test, tests_sim_h_o))]
+#[path = "capture_tests.rs"]
+mod tests;

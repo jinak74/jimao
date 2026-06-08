@@ -1,0 +1,445 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use crate::util::time::Instant;
+
+use anyhow::Result;
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+#[cfg(any(
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
+    target_os = "android"
+))]
+mod keyboard_shim;
+#[cfg(any(
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
+    target_os = "android"
+))]
+use keyboard_shim::KeyEventExtModifierSupplement;
+#[cfg(not(any(
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"),
+    target_os = "android"
+)))]
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::window::{Window, WindowAttributes, WindowId};
+
+use crate::app::match_runtime::sim_tick;
+use crate::app::presentation::render;
+use crate::assets::asset_manager::AssetManager;
+use crate::audio::music::MusicPlayer;
+use crate::audio::sfx::SfxPlayer;
+use crate::map::basic::BasicSection;
+use crate::map::houses::HouseRoster;
+use crate::render::batch::BatchRenderer;
+use crate::render::bit_font::BitFont;
+use crate::render::gpu::GpuContext;
+use crate::rules::overlay_types::OverlayTypeRegistry;
+use crate::ui::game_screen::GameScreen;
+use crate::ui::sidebar::{SidebarChromeLayoutSpec, SidebarTab};
+use crate::ui::skirmish_shell::{SavedSeedBrowserState, SavedSeedMode};
+use crate::util::config::GameConfig;
+
+pub mod app_bundle;
+pub(crate) mod audio_runtime;
+pub(crate) mod campaign_defeat;
+pub(crate) mod campaign_victory;
+pub(crate) mod chrono_screen;
+mod cncnet;
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+mod browser_lifecycle;
+#[cfg(any(
+    target_os = "android",
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+))]
+pub(crate) mod mobile_hud;
+pub(crate) mod commander_feedback;
+mod cooperative_round;
+#[cfg(feature = "debug-tools")]
+pub(crate) mod debug_tools;
+pub(crate) mod diagnostics;
+
+pub(crate) mod display_target;
+mod frame;
+pub mod frontend;
+pub(crate) mod game_data_check;
+#[cfg(windows)]
+mod game_data_setup;
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+mod graphics_lost;
+mod handler;
+mod headless;
+#[cfg(target_os = "android")]
+pub use headless::run_map_picture_helper;
+pub(crate) use headless::RunHost;
+mod hidden_run;
+mod in_game;
+mod initialize;
+pub(crate) mod jol_game;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod jol_gui;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod jol_quic;
+#[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) mod jol_web;
+pub(crate) mod input;
+
+#[cfg(target_os = "android")]
+pub use input::android_mouse;
+#[cfg(target_os = "android")]
+pub use input::android_stylus;
+pub(crate) mod loading;
+#[cfg(target_os = "macos")]
+mod mac_title_bar;
+pub(crate) mod map_library;
+pub mod map_picture;
+pub(crate) mod match_audio;
+pub mod match_bootstrap;
+pub(crate) mod match_diagnostics;
+pub(crate) mod match_runtime;
+pub(crate) mod mod_additions;
+pub(crate) mod mod_files;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
+mod mod_import_picker;
+pub(crate) mod mods;
+pub(crate) mod movie_playback;
+pub(crate) mod new_mod;
+pub(crate) mod movie_subtitles;
+pub(crate) mod persistence;
+
+pub(crate) mod os_clipboard;
+pub(crate) mod phobos_version;
+pub(crate) mod presentation;
+pub(crate) mod process_assets;
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
+pub(crate) mod process_stats;
+pub(crate) mod radar_movie;
+pub(crate) mod random_map_file;
+#[cfg(all(test, tests_app))]
+mod random_map_lifecycle_tests;
+pub(crate) mod renderer_state;
+pub(crate) mod restart;
+pub(crate) mod rules_parts;
+pub(crate) mod scenario_catalog;
+mod shell_campaign;
+mod shell_load_saved_game;
+mod shell_main_menu;
+mod shell_menu;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
+mod shell_mod_import;
+mod shell_mods;
+mod shell_movies_credits;
+pub(crate) mod shell_network_setup;
+mod shell_random_map;
+pub(crate) mod shell_route;
+mod shell_saved_games;
+mod shell_saved_seeds;
+mod shell_skirmish;
+mod shell_skirmish_setups;
+mod shell_skirmish_team_menus;
+pub(crate) mod sidebar_projection;
+#[cfg(all(test, tests_app))]
+mod sidebar_projection_tests;
+pub(crate) mod spawn_frame_cost;
+pub(crate) mod spawn_probe;
+mod state;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod system_dialog;
+#[cfg(feature = "telemetry-dashboard")]
+pub mod telemetry;
+#[cfg(feature = "telemetry-dashboard")]
+pub(crate) mod telemetry_capture;
+#[cfg(feature = "telemetry-dashboard")]
+pub(crate) mod telemetry_server;
+pub(crate) mod types;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod updater;
+pub(crate) mod web_link;
+mod window_icon;
+pub(crate) mod worker;
+
+pub const WINDOW_TITLE: &str = if crate::rules::PHOBOS_ENABLED {
+    "JIMAO [Phobos]"
+} else {
+    "JIMAO"
+};
+
+pub(crate) const BUILD_STAMP: &str = concat!("JIMAO v", env!("CARGO_PKG_VERSION"));
+
+pub(crate) use shell_random_map::RandomMapGenerationRetention;
+pub(crate) use state::{AppState, PlatformState, reset_scenario_exit_runtime};
+
+pub struct App {
+    state: Option<AppState>,
+    pending_initialization: Option<initialize::InitializationJob>,
+    shell_capture:
+        hidden_run::DesktopRun<crate::app::diagnostics::shell_capture::ShellCaptureSession>,
+
+    hidden_run: hidden_run::DesktopRun<hidden_run::HiddenRun>,
+
+    capture_render_not_before: Option<Instant>,
+
+    startup_options: crate::app::frontend::startup_options::RetailStartupOptions,
+    spawn_request: Option<crate::app::frontend::cncnet_spawn::SpawnRequest>,
+
+    spawn_result_path: Option<std::path::PathBuf>,
+
+    spawn_rules_mismatch: Option<crate::app::rules_parts::RulesParts>,
+    replay_request: Option<crate::app::frontend::launch::ReplayLaunchRequest>,
+    startup_failure: Option<String>,
+
+    mod_switch: Option<mods::ModSwitch>,
+
+    ask_for_game_folder: bool,
+
+    dispatching_touch: bool,
+    #[cfg(target_os = "android")]
+    android_pointer: input::android_mouse::PointerTracker,
+
+    held_window_events: Vec<(winit::window::WindowId, winit::event::WindowEvent)>,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    sim_wake: Option<winit::event_loop::EventLoopProxy<()>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StartupAudioDisposition {
+    initialize_music_output: bool,
+    initialize_sfx_output: bool,
+    load_audio_indices: bool,
+}
+
+impl StartupAudioDisposition {
+
+    const fn for_audio_enabled(audio_enabled: bool) -> Self {
+        Self {
+            initialize_music_output: audio_enabled,
+            initialize_sfx_output: audio_enabled,
+            load_audio_indices: audio_enabled,
+        }
+    }
+}
+
+impl Default for StartupAudioDisposition {
+    fn default() -> Self {
+        Self::for_audio_enabled(true)
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new(crate::app::frontend::startup_options::RetailStartupOptions::default())
+    }
+}
+
+impl App {
+    pub fn new(
+        startup_options: crate::app::frontend::startup_options::RetailStartupOptions,
+    ) -> Self {
+        Self {
+            state: None,
+            pending_initialization: None,
+            shell_capture: hidden_run::DesktopRun::NONE,
+            hidden_run: hidden_run::DesktopRun::NONE,
+            capture_render_not_before: None,
+            startup_options,
+            spawn_request: None,
+            spawn_result_path: None,
+            spawn_rules_mismatch: None,
+            replay_request: None,
+            startup_failure: None,
+            mod_switch: None,
+            ask_for_game_folder: false,
+            dispatching_touch: false,
+            #[cfg(target_os = "android")]
+            android_pointer: Default::default(),
+            held_window_events: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sim_wake: None,
+        }
+    }
+
+    pub fn new_shell_capture(
+        request: crate::app::diagnostics::shell_capture::ShellCaptureRequest,
+    ) -> Self {
+        Self {
+            state: None,
+            pending_initialization: None,
+            shell_capture: hidden_run::DesktopRun::new(
+                crate::app::diagnostics::shell_capture::ShellCaptureSession::new(request),
+            ),
+            hidden_run: hidden_run::DesktopRun::NONE,
+            capture_render_not_before: None,
+            startup_options: crate::app::frontend::startup_options::RetailStartupOptions::default(),
+            spawn_request: None,
+            spawn_result_path: None,
+            spawn_rules_mismatch: None,
+            replay_request: None,
+            startup_failure: None,
+            mod_switch: None,
+            ask_for_game_folder: false,
+            dispatching_touch: false,
+            #[cfg(target_os = "android")]
+            android_pointer: Default::default(),
+            held_window_events: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sim_wake: None,
+        }
+    }
+
+    pub fn new_tactical_capture(
+        request: crate::app::frontend::launch::TacticalCaptureRequest,
+    ) -> Self {
+        Self {
+            state: None,
+            pending_initialization: None,
+            shell_capture: hidden_run::DesktopRun::NONE,
+            hidden_run: hidden_run::DesktopRun::new(hidden_run::HiddenRun::Capture(Box::new(
+                crate::app::diagnostics::tactical_capture::session::TacticalCaptureSession::new(
+                    request,
+                ),
+            ))),
+            capture_render_not_before: None,
+            startup_options: crate::app::frontend::startup_options::RetailStartupOptions::default(),
+            spawn_request: None,
+            spawn_result_path: None,
+            spawn_rules_mismatch: None,
+            replay_request: None,
+            startup_failure: None,
+            mod_switch: None,
+            ask_for_game_folder: false,
+            dispatching_touch: false,
+            #[cfg(target_os = "android")]
+            android_pointer: Default::default(),
+            held_window_events: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sim_wake: None,
+        }
+    }
+
+    pub fn new_map_picture(request: crate::app::map_picture::MapPictureRequest) -> Self {
+        Self {
+            state: None,
+            pending_initialization: None,
+            shell_capture: hidden_run::DesktopRun::NONE,
+            hidden_run: hidden_run::DesktopRun::new(hidden_run::HiddenRun::Picture(Box::new(
+                crate::app::map_picture::session::MapPictureSession::new(request),
+            ))),
+            capture_render_not_before: None,
+            startup_options: crate::app::frontend::startup_options::RetailStartupOptions {
+                audio_enabled: false,
+                ..Default::default()
+            },
+            spawn_request: None,
+            spawn_result_path: None,
+            spawn_rules_mismatch: None,
+            replay_request: None,
+            startup_failure: None,
+            mod_switch: None,
+            ask_for_game_folder: false,
+            dispatching_touch: false,
+            #[cfg(target_os = "android")]
+            android_pointer: Default::default(),
+            held_window_events: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sim_wake: None,
+        }
+    }
+
+    pub fn ask_for_game_folder_first(&mut self) {
+        self.ask_for_game_folder = true;
+    }
+
+    pub(crate) fn set_mod_switch(&mut self, switch: Option<mods::ModSwitch>) {
+        self.mod_switch = switch;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_sim_wake(&mut self, proxy: winit::event_loop::EventLoopProxy<()>) {
+        self.sim_wake = Some(proxy);
+    }
+
+    fn install_sim_wake(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(state), Some(proxy)) = (self.state.as_mut(), self.sim_wake.as_ref())
+            && !state.match_state.sim_runtime.has_wake()
+        {
+            let proxy = std::sync::Mutex::new(proxy.clone());
+            state
+                .match_state
+                .sim_runtime
+                .set_wake(std::sync::Arc::new(move || {
+                    if let Ok(proxy) = proxy.lock() {
+                        let _ = proxy.send_event(());
+                    }
+                }));
+        }
+    }
+
+    pub fn new_replay(request: crate::app::frontend::launch::ReplayLaunchRequest) -> Self {
+        let mut app = Self::default();
+        app.replay_request = Some(request);
+        app
+    }
+
+    pub fn finish_capture(&mut self) -> Result<()> {
+        if let Some(error) = self.startup_failure.as_ref().or_else(|| {
+            self.state
+                .as_ref()
+                .and_then(|state| state.frontend.external_launch_error.as_ref())
+        }) {
+            anyhow::bail!("{error}");
+        }
+        match (self.shell_capture.as_mut(), self.hidden_run.as_mut()) {
+            (Some(session), None) => session.take_outcome(),
+            (None, Some(session)) => session.take_outcome(),
+            (None, None) => Ok(()),
+            (Some(_), Some(_)) => anyhow::bail!("multiple capture modes were active"),
+        }
+    }
+
+    pub fn save_replay_after_panic(&mut self) {
+        if let Some(state) = self.state.as_mut() {
+            crate::app::match_runtime::sim_tick::preserve_replay_after_panic(
+                &mut state.match_state,
+            );
+        }
+    }
+}
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gsi_01_01_noaudio_suppresses_music_and_sfx_output() {
+        let disposition = StartupAudioDisposition::for_audio_enabled(false);
+
+        assert!(!disposition.initialize_music_output);
+        assert!(!disposition.initialize_sfx_output);
+        assert!(!disposition.load_audio_indices);
+    }
+
+    #[test]
+    fn gsi_01_01_default_startup_enables_music_and_sfx_output() {
+        let disposition = StartupAudioDisposition::default();
+
+        assert!(disposition.initialize_music_output);
+        assert!(disposition.initialize_sfx_output);
+        assert!(disposition.load_audio_indices);
+    }
+
+    #[test]
+    fn options_profile_startup_fields_survive_until_resumed() {
+        let startup = crate::app::frontend::startup_options::RetailStartupOptions {
+            screen_width: 640,
+            screen_height: 480,
+            audio_enabled: false,
+            ..Default::default()
+        };
+        let app = App::new(startup);
+
+        assert_eq!(app.startup_options, startup);
+    }
+}
