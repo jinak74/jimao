@@ -536,6 +536,13 @@ pub(crate) fn browser_language_hint() -> Option<String> {
         .get_attribute("data-jimao-interface-language")
 }
 
+pub(crate) fn browser_touch_controls() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+        .is_some_and(|root| root.has_attribute("data-jimao-touch-controls"))
+}
+
 #[wasm_bindgen]
 pub fn start_spawn(
     canvas: web_sys::HtmlCanvasElement,

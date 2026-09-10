@@ -97,6 +97,9 @@ pub(super) struct SidebarInstances {
     pub chrome: Vec<SpriteInstance>,
 
     pub command_bar: Vec<SpriteInstance>,
+    pub command_bar_text: Vec<SpriteInstance>,
+    pub hud_foreground: Vec<SpriteInstance>,
+    pub modern_hud: bool,
 
     pub smooth_chrome: bool,
     pub smooth_command_bar: bool,
@@ -1580,13 +1583,18 @@ pub(super) fn build_sidebar_instances(
         (Vec::new(), Vec::new(), Vec::new())
     };
 
-    let mut command_bar = if current_sidebar_view(&match_state.match_presentation).is_some() {
+    let modern_hud = match_state.match_presentation.sidebar_layout_spec.battle_hud.is_some();
+    let mut command_bar = if !modern_hud && current_sidebar_view(&match_state.match_presentation).is_some() {
         build_command_bar_instances(platform, renderer, frontend, match_state, persistence)
     } else {
         Vec::new()
     };
 
-    let mut chrome = build_sidebar_chrome_instances(frontend, match_state);
+    let mut chrome = if modern_hud {
+        Vec::new()
+    } else {
+        build_sidebar_chrome_instances(frontend, match_state)
+    };
 
     let mut huds = std::mem::take(&mut match_state.match_presentation.sidebar_huds);
     let view = current_sidebar_view(&match_state.match_presentation);
@@ -1594,7 +1602,7 @@ pub(super) fn build_sidebar_instances(
     let chrome_atlas =
         crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state);
     let smooth_command_bar =
-        chrome_atlas.is_some_and(|atlas| atlas.retarget_to_smooth(&mut command_bar));
+        !modern_hud && chrome_atlas.is_some_and(|atlas| atlas.retarget_to_smooth(&mut command_bar));
 
     let texts = &match_state.match_presentation.status_texts;
     let ares_texts = match_state.match_presentation.ares_status_texts.as_ref();
@@ -1642,7 +1650,7 @@ pub(super) fn build_sidebar_instances(
         hud.begin();
     }
 
-    if let Some(v) = view.filter(|_| renderer.bit_font.darken_texture().is_some()) {
+    if let Some(v) = view.filter(|_| !modern_hud && renderer.bit_font.darken_texture().is_some()) {
         crate::app::presentation::sidebar_build::draw_cameo_labels(
             &renderer.bit_font,
             frontend,
@@ -1663,7 +1671,7 @@ pub(super) fn build_sidebar_instances(
     }
 
     let layout_spec = match_state.match_presentation.sidebar_layout_spec;
-    if let Some(v) = view.filter(|_| layout_spec.shows(crate::ui::sidebar::SidebarPart::Money)) {
+    if let Some(v) = view.filter(|_| !modern_hud && layout_spec.shows(crate::ui::sidebar::SidebarPart::Money)) {
 
         let money = match_state.match_presentation.stock_parts.money;
         let shown = crate::app::presentation::layout_parts::money_value_text(match_state);
@@ -1697,37 +1705,80 @@ pub(super) fn build_sidebar_instances(
     let queue_text: Vec<SpriteInstance> = huds.queue.glyphs().copied().collect();
     let label_text: Vec<SpriteInstance> = huds.label.glyphs().copied().collect();
 
-    let placed = crate::app::presentation::layout_parts::placed(
-        platform,
-        renderer,
-        frontend,
-        match_state,
-        process_assets,
-        persistence,
-    );
-    let layout_parts = &mut match_state.match_presentation.added_part_huds.side;
-    layout_parts.draw(
-        &placed,
-        ready_tint,
-        [match_state.input.camera_x, match_state.input.camera_y],
-        &renderer.bit_font,
-    );
-    status_text.extend_from_slice(layout_parts.texts());
-
-    chrome.extend_from_slice(layout_parts.pictures());
+    let mut hud_foreground = Vec::new();
+    if modern_hud {
+        if let Some(view) = view {
+            use crate::app::presentation::battle_hud::{Column, draw_column, selection};
+            let under_attack = match_state.match_presentation.minimap.as_ref()
+                .is_some_and(|radar| radar.newest_attack_cell().is_some());
+            let layers = draw_column(
+                renderer.battle_hud_art(),
+                &renderer.bit_font,
+                [match_state.input.camera_x, match_state.input.camera_y],
+                Column {
+                    view,
+                    spec: layout_spec,
+                    minimap: minimap_rect,
+                    radar_online: minimap_visible && !minimap.is_empty(),
+                    under_attack,
+                    selection: selection(frontend, match_state, process_assets.csf.as_ref()),
+                    input: &match_state.input,
+                    status: status_labels,
+                    structure_badges: crate::app::presentation::sidebar_build::structure_queue_badges(frontend, match_state),
+                },
+            );
+            chrome = layers.art;
+            hud_foreground = layers.foreground;
+            status_text.extend(layers.text);
+        }
+    } else {
+        let placed = crate::app::presentation::layout_parts::placed(
+            platform, renderer, frontend, match_state, process_assets, persistence,
+        );
+        let layout_parts = &mut match_state.match_presentation.added_part_huds.side;
+        layout_parts.draw(
+            &placed,
+            ready_tint,
+            [match_state.input.camera_x, match_state.input.camera_y],
+            &renderer.bit_font,
+        );
+        status_text.extend_from_slice(layout_parts.texts());
+        chrome.extend_from_slice(layout_parts.pictures());
+        chrome.extend_from_slice(
+            crate::app::presentation::sidebar_build::draw_observer_strip(
+                frontend,
+                match_state,
+                current_sidebar_view(&match_state.match_presentation),
+                &mut huds.observer,
+            ),
+        );
+    }
     renderer.bit_font.set_raster(frame_raster);
-
-    chrome.extend_from_slice(
-        crate::app::presentation::sidebar_build::draw_observer_strip(
-            frontend,
-            match_state,
-            current_sidebar_view(&match_state.match_presentation),
-            &mut huds.observer,
-        ),
-    );
+    let command_bar_text = if modern_hud {
+        let bar = crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
+            platform, renderer, frontend, match_state, persistence,
+        );
+        if let Some((layout, slots)) = bar {
+            let layers = crate::app::presentation::battle_hud::draw_command_bar(
+                renderer.battle_hud_art(),
+                &renderer.bit_font,
+                [match_state.input.camera_x, match_state.input.camera_y],
+                layout,
+                &slots,
+                &match_state.match_presentation.sidebar_gadget_state,
+            );
+            command_bar = layers.art;
+            command_bar.extend(layers.foreground);
+            layers.text
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
     match_state.match_presentation.sidebar_huds = huds;
-    let smooth_chrome =
-        crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state)
+    let smooth_chrome = !modern_hud
+        && crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state)
             .is_some_and(|atlas| atlas.retarget_to_smooth(&mut chrome));
 
     let [radar_x, radar_y] = crate::app::presentation::sidebar_render::current_sidebar_layout(
@@ -1769,12 +1820,17 @@ pub(super) fn build_sidebar_instances(
     SidebarInstances {
         chrome,
         command_bar,
+        command_bar_text,
+        hud_foreground,
+        modern_hud,
         smooth_chrome,
         smooth_command_bar,
         cameo: cameo_layers.cameo,
         cameo_hover: {
             let mut hover = cameo_layers.hover;
-            hover.extend_from_slice(match_state.match_presentation.added_part_huds.side.boxes());
+            if !modern_hud {
+                hover.extend_from_slice(match_state.match_presentation.added_part_huds.side.boxes());
+            }
             hover
         },
         unavailable: cameo_layers.unavailable,

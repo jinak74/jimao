@@ -726,6 +726,9 @@ impl App {
             crate::app::frontend::headquarters_art::HeadquartersArt::load(&gpu, &batch_renderer)
                 .context("could not initialize the command headquarters")?,
         );
+        let battle_hud_art =
+            crate::render::battle_hud_art::BattleHudAtlas::load(&gpu, &batch_renderer, None)
+                .context("could not initialize the JIMAO battle HUD")?;
         let status_screen_fill = batch_renderer.create_texture(&gpu, &[255; 4], 1, 1);
         let status_card_glow =
             crate::app::frontend::status_screen::build_button_glow(&gpu, &batch_renderer);
@@ -1339,6 +1342,8 @@ impl App {
                 gpu,
                 batch_renderer,
                 headquarters_art,
+                battle_hud_art,
+                battle_hud_custom_art: None,
                 performance_overlay,
                 combat_light_renderer,
                 screen_presentation:

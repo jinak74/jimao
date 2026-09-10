@@ -4,6 +4,7 @@ pub(crate) mod atlas_growth;
 #[cfg(all(test, tests_render_a_r))]
 mod atlas_refresh_retail_tests;
 pub mod batch;
+pub(crate) mod battle_hud_art;
 pub mod beacon_art;
 pub mod bink_movie;
 pub mod bit_font;

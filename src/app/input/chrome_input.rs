@@ -43,7 +43,8 @@ const ID_SW_BASE: u16 = 0x0700;
 pub(crate) const HIT_SEED_AREA: i64 = 1024 * 768;
 
 const LEFT: i32 = 1;
-const BOTH: i32 = 3;
+const RIGHT: i32 = 2;
+const BOTH: i32 = LEFT | RIGHT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChromeRoute {
@@ -963,6 +964,25 @@ pub(crate) fn control_at(presentation: &MatchPresentationState, x: i32, y: i32) 
         gui.chrome_hit(x, y)
             .is_some_and(|node| node != nodes.tactical)
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn touch_control_at(
+    presentation: &MatchPresentationState,
+    x: i32,
+    y: i32,
+) -> Option<crate::app::input::touch::TouchSurface> {
+    use crate::app::input::touch::TouchSurface;
+    let (gui, nodes) = chrome(presentation)?;
+    let node = gui.chrome_hit(x, y)?;
+    if node == nodes.minimap {
+        return Some(TouchSurface::Minimap);
+    }
+    let secondary = matches!(
+        gui.get(node, Prop::Buttons),
+        Ok(Some(Value::Int(buttons))) if buttons & RIGHT != 0
+    );
+    (node != nodes.tactical).then_some(TouchSurface::Button { secondary })
 }
 
 pub(crate) fn hovered_cameo(presentation: &MatchPresentationState) -> Option<usize> {

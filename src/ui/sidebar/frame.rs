@@ -45,6 +45,7 @@ pub struct SidebarFrame {
     column_width: u32,
 
     band_height: u32,
+    bar_height: u32,
 
     places: PanelPlaces,
 
@@ -70,12 +71,24 @@ impl SidebarFrame {
         percent: u32,
         spec: &SidebarChromeLayoutSpec,
     ) -> Self {
+        let column_width = (spec.sidebar_width as u32).max(1);
+        let (percent, bar_height) = match spec.battle_hud {
+            Some(hud) => {
+                let fit_width = frame_width.saturating_mul(36) / column_width;
+                let one_row = (spec.place(super::SidebarPart::Cameos)[1]
+                    + spec.cameo_row_height + spec.strip_footer).ceil() as u32;
+                let fit_height = frame_height.saturating_mul(100) / one_row.max(1);
+                (percent.clamp(1, fit_width.min(fit_height).max(1)), hud.command_height)
+            }
+            None => (percent.max(100), BOTTOM_STRIP_HEIGHT_PX),
+        };
         Self {
             frame_width,
             frame_height,
-            percent: percent.max(100),
-            column_width: (spec.sidebar_width as u32).max(1),
+            percent,
+            column_width,
             band_height: (spec.side_height as u32).max(1),
+            bar_height,
             places: spec.places,
             draw_scale: 1.0,
             zoom_percent: 100,
@@ -190,7 +203,7 @@ impl SidebarFrame {
 
     pub fn strip_height_in_frame(self) -> u32 {
         if self.places.bar.is_some() {
-            BOTTOM_STRIP_HEIGHT_PX * self.percent / 100
+            self.bar_height * self.percent / 100
         } else {
             0
         }
@@ -247,7 +260,7 @@ impl SidebarFrame {
         if self.bar_on_top() {
             0.0
         } else {
-            self.layout_size().1 as f32 - BOTTOM_STRIP_HEIGHT_PX as f32
+            self.layout_size().1 as f32 - self.bar_height as f32
         }
     }
 
@@ -285,7 +298,7 @@ impl SidebarFrame {
         };
         (
             self.layout_size().0.saturating_sub(beside).max(1),
-            BOTTOM_STRIP_HEIGHT_PX,
+            self.bar_height,
         )
     }
 

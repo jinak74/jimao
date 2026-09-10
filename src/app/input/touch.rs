@@ -20,6 +20,20 @@ const MAX_SYNTHETICS: usize = 3;
 
 pub(crate) type TouchSynthetics = [Option<WindowEvent>; MAX_SYNTHETICS];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TouchSurface {
+    #[default]
+    Battlefield,
+    Button { secondary: bool },
+    Minimap,
+}
+
+impl TouchSurface {
+    fn is_button(self) -> bool {
+        matches!(self, Self::Button { .. })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TouchOutput {
 
@@ -27,8 +41,11 @@ pub(crate) struct TouchOutput {
 
     pub pan: Option<(f32, f32)>,
 
-    #[cfg(target_os = "android")]
     pub pinch: Option<f32>,
+
+    pub cancel_drag: bool,
+
+    pub control_click: Option<TouchSurface>,
 
     #[cfg_attr(
         not(any(
@@ -73,7 +90,6 @@ enum Gesture {
 
     Pan {
         last: PhysicalPosition<f64>,
-        #[cfg(target_os = "android")]
         span: f64,
     },
 
@@ -91,7 +107,7 @@ pub(crate) struct TouchMouseMapper {
     origin: PhysicalPosition<f64>,
     started: Option<Instant>,
 
-    suppress_tap: bool,
+    surface: TouchSurface,
 
     hud: bool,
 
@@ -105,7 +121,7 @@ impl TouchMouseMapper {
             gesture: Gesture::Pending,
             origin: PhysicalPosition::new(0.0, 0.0),
             started: None,
-            suppress_tap: false,
+            surface: TouchSurface::Battlefield,
             hud: false,
             held_at_release: false,
         }
@@ -154,8 +170,8 @@ impl TouchMouseMapper {
     )]
     pub(crate) fn poll_held(&mut self, now: Instant) -> Option<PhysicalPosition<f64>> {
         let due = self.hud
+            && self.surface == TouchSurface::Battlefield
             && self.gesture == Gesture::Pending
-            && !self.suppress_tap
             && self.tracked() == 1
             && self
                 .started
@@ -185,28 +201,44 @@ impl TouchMouseMapper {
         self.gesture = Gesture::Pending;
         self.origin = PhysicalPosition::new(0.0, 0.0);
         self.started = None;
-        self.suppress_tap = false;
+        self.surface = TouchSurface::Battlefield;
     }
 
     pub(crate) fn pan_active(&self) -> bool {
         matches!(self.gesture, Gesture::Pan { .. })
     }
 
-    pub(crate) fn translate(
+    pub(crate) fn interrupt_for_pointer(&mut self) -> bool {
+        if self.tracked() == 0 {
+            return false;
+        }
+        let dragging = self.gesture == Gesture::Drag;
+        self.reset();
+        dragging
+    }
+
+    pub(crate) fn translate_on(
         &mut self,
         touch: &Touch,
         now: Instant,
         in_game: bool,
         scale: f64,
+        surface: TouchSurface,
     ) -> TouchOutput {
         match touch.phase {
-            TouchPhase::Started => self.on_finger_down(touch, now, in_game),
+            TouchPhase::Started => self.on_finger_down(touch, now, in_game, surface),
             TouchPhase::Moved => {
                 self.finger_moved(touch);
                 self.on_finger_move(touch, now, scale)
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                let events = self.on_finger_up(touch, now, scale);
+                let cancel_drag = touch.phase == TouchPhase::Cancelled
+                    && self.gesture == Gesture::Drag
+                    && self.tracks_contact(touch.id);
+                let mut events = self.on_finger_up(touch, now, scale);
+                if cancel_drag {
+                    events = none();
+                }
                 self.finger_remove(touch.id);
                 let held = std::mem::take(&mut self.held_at_release);
                 let tapped = self.hud
@@ -218,9 +250,13 @@ impl TouchMouseMapper {
                             ..
                         })
                     );
+                let control_click = (self.surface != TouchSurface::Battlefield && events[2].is_some())
+                    .then_some(self.surface);
                 TouchOutput {
                     held,
                     tapped,
+                    cancel_drag,
+                    control_click,
                     ..TouchOutput::events(events)
                 }
             }
@@ -231,7 +267,7 @@ impl TouchMouseMapper {
         self.fingers.iter().flatten().count()
     }
 
-    fn finger_tracked(&self, id: u64) -> bool {
+    pub(crate) fn tracks_contact(&self, id: u64) -> bool {
         self.fingers.iter().flatten().any(|finger| finger.id == id)
     }
 
@@ -269,7 +305,6 @@ impl TouchMouseMapper {
         PhysicalPosition::new(sum.0 / count, sum.1 / count)
     }
 
-    #[cfg(target_os = "android")]
     fn finger_span(&self) -> f64 {
         let mut pair = self.fingers.iter().flatten();
         match (pair.next(), pair.next()) {
@@ -278,29 +313,17 @@ impl TouchMouseMapper {
         }
     }
 
-    fn reanchor_as_pending(&mut self, now: Instant, lifting: u64) {
-        if let Some(finger) = self
-            .fingers
-            .iter()
-            .flatten()
-            .find(|finger| finger.id != lifting)
-            .copied()
-        {
-            self.gesture = Gesture::Pending;
-            self.origin = finger.pos;
-            self.started = Some(now);
-
-            self.suppress_tap = true;
-        } else {
-            self.gesture = Gesture::Done;
-            self.started = None;
-        }
-    }
-
-    fn on_finger_down(&mut self, touch: &Touch, now: Instant, in_game: bool) -> TouchOutput {
+    fn on_finger_down(
+        &mut self,
+        touch: &Touch,
+        now: Instant,
+        in_game: bool,
+        surface: TouchSurface,
+    ) -> TouchOutput {
         let tracked_before = self.tracked();
 
-        if self
+        if self.tracks_contact(touch.id)
+            || self
             .fingers
             .iter()
             .flatten()
@@ -309,7 +332,12 @@ impl TouchMouseMapper {
             return TouchOutput::default();
         }
 
-        if tracked_before >= MAX_FINGERS || (tracked_before == 1 && !in_game) {
+        if tracked_before >= MAX_FINGERS
+            || (tracked_before == 1
+                && (!in_game
+                    || self.surface != TouchSurface::Battlefield
+                    || surface != TouchSurface::Battlefield))
+        {
             return TouchOutput::default();
         }
         let Some(slot) = self.fingers.iter().position(Option::is_none) else {
@@ -319,51 +347,47 @@ impl TouchMouseMapper {
             id: touch.id,
             pos: touch.location,
         });
-        let events = if tracked_before == 0 {
+        if tracked_before == 0 {
 
             self.gesture = Gesture::Pending;
             self.origin = touch.location;
             self.started = Some(now);
-            self.suppress_tap = false;
-            [Some(Self::cursor_moved(touch)), None, None]
+            self.surface = surface;
+            TouchOutput::events([Some(Self::cursor_moved(touch)), None, None])
         } else {
-
-            let release = match self.gesture {
-                Gesture::Drag => Some(Self::mouse_input(
-                    touch,
-                    ElementState::Released,
-                    MouseButton::Left,
-                )),
-                Gesture::Pending | Gesture::Pan { .. } | Gesture::Held | Gesture::Done => None,
-            };
+            let cancel_drag = self.gesture == Gesture::Drag;
             let centroid = self.centroid();
             self.gesture = Gesture::Pan {
                 last: centroid,
-                #[cfg(target_os = "android")]
                 span: self.finger_span(),
             };
-            [
-                release,
-                Some(Self::cursor_at(touch.device_id, centroid)),
-                None,
-            ]
-        };
-        TouchOutput::events(events)
+            TouchOutput {
+                events: [Some(Self::cursor_at(touch.device_id, centroid)), None, None],
+                cancel_drag,
+                ..TouchOutput::default()
+            }
+        }
     }
 
     fn on_finger_move(&mut self, touch: &Touch, now: Instant, scale: f64) -> TouchOutput {
-        if !self.finger_tracked(touch.id) {
+        if !self.tracks_contact(touch.id) {
             return TouchOutput::default();
         }
         match self.gesture {
             Gesture::Done | Gesture::Held => TouchOutput::default(),
             Gesture::Pending => {
                 let threshold = drag_threshold(scale);
-                let held = !self.suppress_tap
-                    && self
-                        .started
-                        .is_some_and(|start| now.duration_since(start) >= LONG_PRESS);
-                if held && distance(touch.location, self.origin) <= threshold && self.hud {
+                let moved = distance(touch.location, self.origin) > threshold;
+                if self.surface.is_button() {
+                    if moved {
+                        self.gesture = Gesture::Done;
+                    }
+                    return TouchOutput::default();
+                }
+                let held = self
+                    .started
+                    .is_some_and(|start| now.duration_since(start) >= LONG_PRESS);
+                if held && !moved && self.hud && self.surface == TouchSurface::Battlefield {
 
                     self.gesture = Gesture::Held;
                     return TouchOutput {
@@ -376,15 +400,9 @@ impl TouchMouseMapper {
                         ..TouchOutput::default()
                     };
                 }
-                if held && distance(touch.location, self.origin) <= threshold {
-
-                    self.gesture = Gesture::Done;
-                    return TouchOutput::events(Self::click_at(touch, MouseButton::Right));
-                }
-                if distance(touch.location, self.origin) > threshold {
+                if moved {
 
                     self.gesture = Gesture::Drag;
-                    self.suppress_tap = false;
                     TouchOutput::events([
                         Some(Self::cursor_at(touch.device_id, self.origin)),
                         Some(Self::mouse_input(
@@ -392,7 +410,7 @@ impl TouchMouseMapper {
                             ElementState::Pressed,
                             MouseButton::Left,
                         )),
-                        None,
+                        Some(Self::cursor_moved(touch)),
                     ])
                 } else {
 
@@ -402,29 +420,16 @@ impl TouchMouseMapper {
 
             Gesture::Drag => TouchOutput::events([Some(Self::cursor_moved(touch)), None, None]),
 
-            Gesture::Pan {
-                last,
-                #[cfg(target_os = "android")]
-                span,
-            } => {
+            Gesture::Pan { last, span } => {
                 let centroid = self.centroid();
-                #[cfg(target_os = "android")]
-                let current_span = self.finger_span();
-                #[cfg(target_os = "android")]
-                let (span, pinch) = if self.hud {
-                    zoom::pinch_step(span, current_span, scale)
-                } else {
-                    (current_span, None)
-                };
+                let (span, pinch) = zoom::pinch_step(span, self.finger_span(), scale);
                 self.gesture = Gesture::Pan {
                     last: centroid,
-                    #[cfg(target_os = "android")]
                     span,
                 };
                 TouchOutput {
                     events: [Some(Self::cursor_at(touch.device_id, centroid)), None, None],
                     pan: Some(((last.x - centroid.x) as f32, (last.y - centroid.y) as f32)),
-                    #[cfg(target_os = "android")]
                     pinch,
                     ..TouchOutput::default()
                 }
@@ -433,10 +438,9 @@ impl TouchMouseMapper {
     }
 
     fn on_finger_up(&mut self, touch: &Touch, now: Instant, scale: f64) -> TouchSynthetics {
-        if !self.finger_tracked(touch.id) {
+        if !self.tracks_contact(touch.id) {
             return none();
         }
-        let remaining = self.tracked() - 1;
         match self.gesture {
             Gesture::Done => none(),
             Gesture::Held => {
@@ -446,17 +450,21 @@ impl TouchMouseMapper {
             Gesture::Pending => {
 
                 let start = self.pending_started(now);
-                let suppressed = std::mem::take(&mut self.suppress_tap);
                 self.gesture = Gesture::Done;
                 self.started = None;
 
-                if suppressed || touch.phase != TouchPhase::Ended {
+                if touch.phase != TouchPhase::Ended {
                     return none();
                 }
                 let threshold = drag_threshold(scale);
                 let held = now.duration_since(start) >= LONG_PRESS;
                 let still = distance(touch.location, self.origin) <= threshold;
-                if held && still && self.hud {
+                if let TouchSurface::Button { secondary } = self.surface {
+                    if !still || (held && !secondary) {
+                        return none();
+                    }
+                }
+                if held && still && self.hud && self.surface == TouchSurface::Battlefield {
 
                     self.held_at_release = true;
                     return [
@@ -472,16 +480,15 @@ impl TouchMouseMapper {
 
                     MouseButton::Left
                 };
-                Self::click_at(touch, button)
+                let point = if self.surface.is_button() {
+                    self.origin
+                } else {
+                    touch.location
+                };
+                Self::click_at(touch, point, button)
             }
             Gesture::Drag => {
-
-                if remaining == 0 {
-                    self.gesture = Gesture::Done;
-                } else {
-                    self.reanchor_as_pending(now, touch.id);
-                }
-
+                self.gesture = Gesture::Done;
                 [
                     Some(Self::cursor_at(touch.device_id, touch.location)),
                     Some(Self::mouse_input(
@@ -492,13 +499,8 @@ impl TouchMouseMapper {
                     None,
                 ]
             }
-            Gesture::Pan { .. } if remaining == 0 => {
-                self.gesture = Gesture::Done;
-                none()
-            }
             Gesture::Pan { .. } => {
-
-                self.reanchor_as_pending(now, touch.id);
+                self.gesture = Gesture::Done;
                 none()
             }
         }
@@ -527,9 +529,13 @@ impl TouchMouseMapper {
         }
     }
 
-    fn click_at(touch: &Touch, button: MouseButton) -> TouchSynthetics {
+    fn click_at(
+        touch: &Touch,
+        position: PhysicalPosition<f64>,
+        button: MouseButton,
+    ) -> TouchSynthetics {
         [
-            Some(Self::cursor_at(touch.device_id, touch.location)),
+            Some(Self::cursor_at(touch.device_id, position)),
             Some(Self::mouse_input(touch, ElementState::Pressed, button)),
             Some(Self::mouse_input(touch, ElementState::Released, button)),
         ]
@@ -548,13 +554,24 @@ fn distance(a: PhysicalPosition<f64>, b: PhysicalPosition<f64>) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
-#[cfg(any(target_os = "android", all(test, tests_app_input_d_z)))]
 mod zoom;
 
 #[cfg(all(test, tests_app_input_d_z))]
 mod tests {
     use super::*;
     use winit::event::Force;
+
+    impl TouchMouseMapper {
+        fn translate(
+            &mut self,
+            touch: &Touch,
+            now: Instant,
+            in_game: bool,
+            scale: f64,
+        ) -> TouchOutput {
+            self.translate_on(touch, now, in_game, scale, TouchSurface::Battlefield)
+        }
+    }
 
     fn touch(id: u64, phase: TouchPhase, x: f64, y: f64) -> Touch {
         Touch {
@@ -642,7 +659,7 @@ mod tests {
             1.0,
         ));
 
-        assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
+        assert_eq!(upgrade, ["move", "Pressed Left", "move"]);
         assert_eq!(follow, vec!["move".to_owned()]);
         assert_eq!(lift, vec!["move".to_owned(), "Released Left".to_owned()]);
     }
@@ -661,7 +678,7 @@ mod tests {
             1.0,
         ));
 
-        assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
+        assert_eq!(upgrade, ["move", "Pressed Left", "move"]);
     }
 
     #[test]
@@ -676,7 +693,7 @@ mod tests {
             names(mapper.translate(&touch(1, TouchPhase::Moved, 31.0, 0.0), now, true, 2.0));
 
         assert_eq!(below, vec!["move".to_owned()]);
-        assert_eq!(above, vec!["move".to_owned(), "Pressed Left".to_owned()]);
+        assert_eq!(above, ["move", "Pressed Left", "move"]);
     }
 
     #[test]
@@ -705,11 +722,11 @@ mod tests {
         ));
 
         assert!(second.is_empty());
-        assert_eq!(drag, vec!["move".to_owned(), "Pressed Left".to_owned()]);
+        assert_eq!(drag, ["move", "Pressed Left", "move"]);
     }
 
     #[test]
-    fn a_long_still_touch_fires_the_right_button_immediately() {
+    fn a_long_still_touch_waits_for_release_to_fire_the_right_button() {
         let mut mapper = TouchMouseMapper::new();
         let now = Instant::now();
         let _ = names(mapper.translate(&touch(1, TouchPhase::Started, 40.0, 60.0), now, true, 1.0));
@@ -720,22 +737,22 @@ mod tests {
             true,
             1.0,
         ));
-        let consumed = names(mapper.translate(
+        let released = names(mapper.translate(
             &touch(1, TouchPhase::Ended, 42.0, 60.0),
             now + LONG_PRESS + Duration::from_millis(40),
             true,
             1.0,
         ));
 
+        assert_eq!(fired, vec!["move".to_owned()]);
         assert_eq!(
-            fired,
+            released,
             vec![
                 "move".to_owned(),
                 "Pressed Right".to_owned(),
                 "Released Right".to_owned()
             ]
         );
-        assert!(consumed.is_empty());
     }
 
     #[test]
@@ -807,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_finger_ends_an_in_progress_select() {
+    fn a_second_finger_cancels_selection_instead_of_submitting_it() {
         let mut mapper = TouchMouseMapper::new();
         let now = Instant::now();
         let _ =
@@ -820,12 +837,100 @@ mod tests {
         ));
 
         let takeover =
-            names(mapper.translate(&touch(2, TouchPhase::Started, 300.0, 100.0), now, true, 1.0));
+            mapper.translate(&touch(2, TouchPhase::Started, 300.0, 100.0), now, true, 1.0);
 
-        assert_eq!(
-            takeover,
-            vec!["Released Left".to_owned(), "move".to_owned()]
+        assert!(takeover.cancel_drag);
+        assert_eq!(names(takeover), vec!["move".to_owned()]);
+    }
+
+    #[test]
+    fn a_late_drag_still_starts_box_selection_after_small_hold_motion() {
+        let mut mapper = TouchMouseMapper::new();
+        let now = Instant::now();
+        mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0);
+        let held = now + LONG_PRESS + Duration::from_millis(10);
+        let movement = mapper.translate(&touch(1, TouchPhase::Moved, 102.0, 100.0), held, true, 1.0);
+        assert_eq!(names(movement), ["move"]);
+        let drag = mapper.translate(&touch(1, TouchPhase::Moved, 120.0, 100.0), held, true, 1.0);
+        assert_eq!(names(drag), ["move", "Pressed Left", "move"]);
+        let cancelled = mapper.translate(&touch(1, TouchPhase::Cancelled, 120.0, 100.0), held, true, 1.0);
+        assert!(cancelled.cancel_drag);
+        assert!(names(cancelled).is_empty());
+    }
+
+    #[test]
+    fn a_real_pointer_can_take_over_without_releasing_a_touch_selection() {
+        let mut mapper = TouchMouseMapper::new();
+        let now = Instant::now();
+        mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0);
+        mapper.translate(&touch(1, TouchPhase::Moved, 140.0, 100.0), now, true, 1.0);
+
+        assert!(mapper.interrupt_for_pointer());
+        assert!(!mapper.interrupt_for_pointer());
+        let old_release = mapper.translate(
+            &touch(1, TouchPhase::Ended, 140.0, 100.0),
+            now,
+            true,
+            1.0,
         );
+        assert!(names(old_release).is_empty());
+    }
+
+    #[test]
+    fn hud_contact_never_starts_a_pan_or_selection() {
+        let mut mapper = TouchMouseMapper::new();
+        let now = Instant::now();
+        let surface = TouchSurface::Button { secondary: false };
+        mapper.translate_on(
+            &touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0, surface,
+        );
+        assert!(names(mapper.translate(
+            &touch(2, TouchPhase::Started, 300.0, 100.0), now, true, 1.0,
+        )).is_empty());
+        let moved = mapper.translate(&touch(1, TouchPhase::Moved, 140.0, 100.0), now, true, 1.0);
+        assert!(moved.pan.is_none());
+        assert!(names(moved).is_empty());
+        assert!(names(mapper.translate(
+            &touch(1, TouchPhase::Ended, 140.0, 100.0), now, true, 1.0,
+        )).is_empty());
+    }
+
+    #[test]
+    fn holding_a_hud_button_only_clicks_supported_secondary_actions() {
+        for secondary in [false, true] {
+            let mut mapper = TouchMouseMapper::new();
+            let now = Instant::now();
+            let surface = TouchSurface::Button { secondary };
+            mapper.translate_on(
+                &touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0, surface,
+            );
+            let held = now + LONG_PRESS + Duration::from_millis(10);
+            let release = mapper.translate(&touch(1, TouchPhase::Ended, 104.0, 100.0), held, true, 1.0);
+            assert_eq!(release.control_click, secondary.then_some(surface));
+            if secondary {
+                assert!(matches!(&release.events[0], Some(WindowEvent::CursorMoved { position, .. }) if position.x == 100.0));
+                assert_eq!(names(release), ["move", "Pressed Right", "Released Right"]);
+            } else {
+                assert!(names(release).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn shared_battlefield_contacts_report_a_pinch_without_an_external_overlay() {
+        let mut mapper = TouchMouseMapper::new();
+        let now = Instant::now();
+        mapper.translate(&touch(1, TouchPhase::Started, 100.0, 100.0), now, true, 1.0);
+        let control = TouchSurface::Button { secondary: false };
+        let rejected = mapper.translate_on(
+            &touch(3, TouchPhase::Started, 300.0, 100.0), now, true, 1.0, control,
+        );
+        assert!(names(rejected).is_empty());
+        assert!(!mapper.pan_active());
+        mapper.translate(&touch(2, TouchPhase::Started, 200.0, 100.0), now, true, 1.0);
+        let moved = mapper.translate(&touch(2, TouchPhase::Moved, 220.0, 100.0), now, true, 1.0);
+        assert_eq!(moved.pinch, Some(1.2));
+        assert_eq!(moved.pan, Some((-10.0, 0.0)));
     }
 
     #[test]
@@ -844,6 +949,13 @@ mod tests {
             true,
             1.0,
         ));
+        let remaining_move = mapper.translate(
+            &touch(1, TouchPhase::Moved, 140.0, 100.0),
+            now + Duration::from_millis(70),
+            true,
+            1.0,
+        );
+        assert!(names(remaining_move).is_empty());
         let last_lift = names(mapper.translate(
             &touch(1, TouchPhase::Ended, 100.0, 100.0),
             now + Duration::from_millis(90),
@@ -913,7 +1025,7 @@ mod tests {
             true,
             1.0,
         ));
-        assert_eq!(upgrade, vec!["move".to_owned(), "Pressed Left".to_owned()]);
+        assert_eq!(upgrade, ["move", "Pressed Left", "move"]);
     }
 
     #[test]

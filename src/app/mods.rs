@@ -10,6 +10,7 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::assets::asset_manager::MediaArchiveMode;
+use crate::ui::battle_hud_mod::{BattleHudMod, LoadedBattleHud};
 use crate::util::ares_launch::AresSetting;
 use crate::util::config::PathsConfig;
 use crate::util::file_system;
@@ -119,6 +120,7 @@ pub(crate) struct ActiveMod {
 
     pub(crate) title: String,
     definition: ModDefinition,
+    battle_hud: LoadedBattleHud,
 }
 
 #[derive(Default)]
@@ -154,6 +156,23 @@ impl Mods {
 
     pub(crate) fn dir(&self) -> Option<&Path> {
         self.active.as_ref().map(|active| active.dir.path())
+    }
+
+    pub(crate) fn battle_hud(&self) -> Option<&BattleHudMod> {
+        match &self.active.as_ref()?.battle_hud {
+            LoadedBattleHud::Custom(hud) => Some(hud),
+            LoadedBattleHud::Absent | LoadedBattleHud::Rejected => None,
+        }
+    }
+
+    pub(crate) fn battle_hud_declared(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.battle_hud != LoadedBattleHud::Absent)
+    }
+
+    pub(crate) fn battle_hud_revision(&self) -> u64 {
+        self.battle_hud().map_or(0, BattleHudMod::revision)
     }
 
     pub(crate) fn select_resources(
@@ -299,11 +318,13 @@ fn resolve(
             &[("mod", &title), ("needs", &needs), ("version", &version)],
         ));
     }
+    let battle_hud = BattleHudMod::load(&dir);
     Ok(ActiveMod {
         folder,
         dir,
         title,
         definition: info,
+        battle_hud,
     })
 }
 
@@ -800,6 +821,31 @@ mod tests {
             .unwrap()
             .paths;
         (root, paths)
+    }
+
+    #[test]
+    fn only_the_selected_mod_provides_a_battle_hud() {
+        let (root, paths) = settings("battle-hud");
+        let config = paths.mods_dir().join("Winter War").join(ModFolder::BATTLE_HUD_CONFIG);
+        std::fs::write(&config, br#"{"version":1,"layout":{"slots":3}}"#).unwrap();
+        let select = ModSwitch::Use("winter war".into());
+        let first = begin(&paths, Some(&select), true);
+        assert_eq!(first.battle_hud().unwrap().layout_for(false).slots, Some(3));
+        assert!(first.battle_hud_declared());
+        assert_ne!(first.battle_hud_revision(), 0);
+        assert_eq!(begin(&paths, Some(&ModSwitch::NoMod), true).battle_hud_revision(), 0);
+        std::fs::write(&config, br#"{"version":1,"layout":{"slots":4}}"#).unwrap();
+        let reload = begin(&paths, Some(&select), true);
+        assert_eq!(reload.battle_hud().unwrap().layout_for(false).slots, Some(4));
+        assert_ne!(first.battle_hud_revision(), reload.battle_hud_revision());
+        std::fs::write(&config, br#"{"version":99}"#).unwrap();
+        let fallback = begin(&paths, Some(&select), true);
+        assert!(fallback.active.is_some());
+        assert!(fallback.battle_hud().is_none());
+        assert!(fallback.battle_hud_declared());
+        std::fs::remove_file(config).unwrap();
+        assert!(!begin(&paths, Some(&select), true).battle_hud_declared());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

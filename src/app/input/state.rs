@@ -839,12 +839,15 @@ impl MatchInputState {
     }
 
     pub(crate) fn cancel_tactical_drag(&mut self) {
+        self.cancel_pointer_drag();
+        self.touch_mapper.reset();
+    }
+
+    pub(crate) fn cancel_pointer_drag(&mut self) {
         self.cancel_minimap_press();
         self.selection_state.cancel_drag();
         self.formation_line.cancel();
         self.tactical_mouse.cancel_mouse_drag();
-
-        self.touch_mapper.reset();
     }
 
     pub(crate) fn track_pause(

@@ -11,6 +11,9 @@ mod sidebar_view;
 use crate::sim::production::ProductionCategory;
 
 pub use frame::{BOTTOM_STRIP_HEIGHT_PX, Edge, PanelPlaces, SidebarFrame};
+mod battle_hud_layout;
+pub(crate) use battle_hud_layout::BattleHudSettings;
+pub use battle_hud_layout::BattleHudLayout;
 pub use layout_spec::{ArtKey, PartKind, SidebarChromeLayoutSpec, SidebarPart, SidebarTheme};
 pub use power_bar_anim::PowerBarAnimState;
 pub(crate) use sidebar_view::ArmedSidebarEntry;

@@ -105,6 +105,7 @@ pub struct SidebarGadgetState {
     pub top_pressed: [bool; 2],
 
     pub command_bar_closed: bool,
+    pub(crate) battle_command_page: usize,
 
     pub command_bar_open_at_defeat: bool,
     pub command_pressed: [bool; 11],

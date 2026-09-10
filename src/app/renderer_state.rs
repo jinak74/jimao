@@ -7,6 +7,8 @@ pub(crate) struct RendererState {
     pub(crate) gpu: GpuContext,
     pub(crate) batch_renderer: BatchRenderer,
     pub(crate) headquarters_art: Option<crate::app::frontend::headquarters_art::HeadquartersArt>,
+    pub(crate) battle_hud_art: crate::render::battle_hud_art::BattleHudAtlas,
+    pub(crate) battle_hud_custom_art: Option<(u64, Option<crate::render::battle_hud_art::BattleHudAtlas>)>,
     pub(crate) performance_overlay:
         crate::app::diagnostics::performance_overlay::PerformanceOverlay,
     pub(crate) terrain_draw_renderer: crate::render::terrain_draw::TerrainDrawRenderer,
@@ -56,6 +58,37 @@ pub(crate) struct RendererState {
 }
 
 impl RendererState {
+    pub(crate) fn sync_battle_hud_art(&mut self, mods: &crate::app::mods::Mods) {
+        let revision = mods.battle_hud_revision();
+        if revision == 0 {
+            self.battle_hud_custom_art = None;
+            return;
+        }
+        if self.battle_hud_custom_art.as_ref().is_some_and(|(known, _)| *known == revision) {
+            return;
+        }
+        let custom = crate::render::battle_hud_art::BattleHudAtlas::load(
+            &self.gpu,
+            &self.batch_renderer,
+            mods.battle_hud(),
+        );
+        let art = match custom {
+            Ok(art) => Some(art),
+            Err(error) => {
+                log::warn!("Could not load MOD battle HUD art: {error:#}");
+                None
+            }
+        };
+        self.battle_hud_custom_art = Some((revision, art));
+    }
+
+    pub(crate) fn battle_hud_art(&self) -> &crate::render::battle_hud_art::BattleHudAtlas {
+        self.battle_hud_custom_art
+            .as_ref()
+            .and_then(|(_, art)| art.as_ref())
+            .unwrap_or(&self.battle_hud_art)
+    }
+
 
     pub(crate) fn render_size(&self, screen: &GameScreen) -> (u32, u32) {
         render_dimensions(

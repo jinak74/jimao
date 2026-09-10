@@ -61,6 +61,7 @@ pub(super) struct DrawPassData<'a> {
 
     pub viewport_rect: &'a [SpriteInstance],
 
+    pub modern_hud: bool,
     pub smooth_chrome: bool,
     pub smooth_command_bar: bool,
 }
@@ -95,7 +96,16 @@ fn draw_sidebar_surface(
         .and_then(|set| set.resolve_side(side_index))
         .map(|resolved| resolved.atlas);
 
+    let authored = data.modern_hud.then(|| {
+        &renderer.battle_hud_custom_art.as_ref()
+            .and_then(|(_, art)| art.as_ref())
+            .unwrap_or(&renderer.battle_hud_art)
+            .texture
+    });
     let chrome_texture = |smooth: bool| {
+        if let Some(texture) = authored {
+            return Some(texture);
+        }
         chrome.and_then(|atlas| {
             if smooth {
                 atlas.smooth_texture()
@@ -117,7 +127,8 @@ fn draw_sidebar_surface(
     let pool = &renderer.instance_pool;
     let minimap = presentation.minimap.as_ref();
     let radar_anim = presentation.radar_anim.as_ref();
-    let darken = chrome.and_then(|atlas| atlas.darken.as_ref());
+    let legacy_atlas = !data.modern_hud;
+    let darken = chrome.filter(|_| legacy_atlas).and_then(|atlas| atlas.darken.as_ref());
     let outline_on_minimap = data
         .minimap
         .first()
@@ -285,6 +296,7 @@ fn draw_sidebar_surface(
         draw_pooled_with_camera(&mut pass, batch, camera, pool, tex, key);
     };
     draw(camera, cameo_overlay_tex, "sidebar_cameo_overlay");
+    draw(camera, authored, "battle_hud_foreground");
     if text_in_surface {
         draw(text_camera, Some(renderer.bit_font.atlas()), "sidebar_text");
     }
@@ -309,6 +321,14 @@ fn draw_sidebar_surface(
         pool,
         chrome_texture(data.smooth_command_bar),
         "command_bar",
+    );
+    draw_pooled_with_camera(
+        &mut pass,
+        batch,
+        surface.camera(SidebarPart::Bar),
+        pool,
+        Some(renderer.bit_font.atlas()),
+        "command_bar_text",
     );
 }
 

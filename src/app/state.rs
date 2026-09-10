@@ -90,7 +90,7 @@ pub(crate) fn set_cursor_from_window(
     input.set_cursor_from_window(
         (x, y),
         renderer.tactical_zoom(screen),
-        platform.confines_pointer(),
+        platform.confines_pointer() && !input.cursor_from_touch,
     );
 }
 
@@ -201,6 +201,20 @@ pub(crate) fn sidebar_frame_for(
     width: u32,
     height: u32,
 ) -> crate::ui::sidebar::SidebarFrame {
+    let size = persistence.sidebar_size(platform.capture_choices());
+    let percent = size.percent(width, height);
+    if spec.battle_hud.is_some() {
+        let percent = if platform.capture_client_size.is_some() {
+            percent
+        } else {
+            let screen = platform.window.inner_size();
+            let density = platform.window.scale_factor().max(1.0);
+            let preference = f64::from(size.percent(screen.width, screen.height));
+            (preference.max(100.0 * density) * f64::from(height) / f64::from(screen.height.max(1)))
+                .round() as u32
+        };
+        return crate::ui::sidebar::SidebarFrame::for_layout(width, height, percent, spec);
+    }
 
     #[cfg(any(
         target_os = "android",
@@ -209,9 +223,7 @@ pub(crate) fn sidebar_frame_for(
     if let Some(percent) = crate::app::mobile_hud::sidebar_percent(platform, width) {
         return crate::ui::sidebar::SidebarFrame::for_layout(width, height, percent, spec);
     }
-    let size = persistence.sidebar_size(platform.capture_choices());
-
-    crate::ui::sidebar::SidebarFrame::for_layout(width, height, size.percent(width, height), spec)
+    crate::ui::sidebar::SidebarFrame::for_layout(width, height, percent, spec)
 }
 
 pub(crate) fn active_overlay_registry<'a>(

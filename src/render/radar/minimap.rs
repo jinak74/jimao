@@ -813,13 +813,6 @@ impl MinimapRenderer {
         self.radar_events.remember_event_cell(cell);
     }
 
-    #[cfg_attr(
-        not(any(
-            target_os = "android",
-            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
-        )),
-        expect(dead_code, reason = "only the touch HUD reads it")
-    )]
     pub(crate) fn newest_attack_cell(&self) -> Option<(u16, u16)> {
         self.radar_events.newest_attack_cell()
     }

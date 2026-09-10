@@ -1,4 +1,5 @@
 pub mod campaign_score_shell;
+pub(crate) mod battle_hud_mod;
 pub(crate) mod asset_import;
 pub(crate) mod coop_score_shell;
 pub mod campaign_shell;

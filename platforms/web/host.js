@@ -578,6 +578,9 @@ async function showCachedRetail() {
 }
 
 async function launch() {
+    document.documentElement.toggleAttribute(
+        'data-jimao-touch-controls', matchMedia('(pointer: coarse)').matches,
+    );
 
 
     if (fullscreen.checked && !document.fullscreenElement) {

@@ -9,6 +9,7 @@ import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.text.InputType;
 import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -53,6 +54,18 @@ public final class MainActivity extends GameActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         hideSystemBars();
+        View content = findViewById(android.R.id.content);
+        content.setOnApplyWindowInsetsListener((view, insets) -> {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            view.setPadding(
+                cutout == null ? 0 : cutout.getSafeInsetLeft(),
+                cutout == null ? 0 : cutout.getSafeInsetTop(),
+                cutout == null ? 0 : cutout.getSafeInsetRight(),
+                cutout == null ? 0 : cutout.getSafeInsetBottom()
+            );
+            return insets;
+        });
+        content.requestApplyInsets();
     }
 
     @Override

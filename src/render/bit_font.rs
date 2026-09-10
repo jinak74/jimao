@@ -329,6 +329,33 @@ impl BitFont {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_authored_line(
+        &self,
+        out: &mut Vec<SpriteInstance>,
+        text: &str,
+        [x, y, width, height]: [f32; 4],
+        preferred_scale: f32,
+        depth: f32,
+        tint: [f32; 3],
+        camera: [f32; 2],
+        centered: bool,
+    ) {
+        if width <= 0.0 || height <= 0.0 || text.is_empty() {
+            return;
+        }
+        let (text, _) = single_line(text);
+        let shaped = self.engine.borrow_mut().shape(&text, 0, Fit::NONE);
+        let Some(line) = shaped.lines.first() else {
+            return;
+        };
+        let scale = preferred_scale.min(width / line.width.max(1.0)).min(height / CELL_HEIGHT as f32);
+        let origin_x = if centered { x + (width - line.width * scale) * 0.5 } else { x };
+        let origin_y = y + (height - CELL_HEIGHT as f32 * scale) * 0.5;
+        let (pen, scale) = self.rastered([origin_x, origin_y], scale, camera);
+        self.engine.borrow_mut().emit_line(line, pen, scale, depth, |_| Some(tint), out);
+    }
+
     fn emit_text(
         &self,
         text: &str,

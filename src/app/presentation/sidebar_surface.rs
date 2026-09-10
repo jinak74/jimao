@@ -34,7 +34,7 @@ pub(crate) struct SidebarSurface {
     drawn: Option<(SidebarPicture, SidebarFrame, CameraUniform)>,
 }
 
-pub(crate) const SIDEBAR_STREAMS: [&str; 16] = [
+pub(crate) const SIDEBAR_STREAMS: [&str; 18] = [
     "sidebar_chrome",
     "sidebar_cameo",
     "sidebar_cameo_hover",
@@ -51,6 +51,8 @@ pub(crate) const SIDEBAR_STREAMS: [&str; 16] = [
     "minimap",
     "radar_content_boundary",
     "command_bar",
+    "command_bar_text",
+    "battle_hud_foreground",
 ];
 
 pub(crate) const VIEWPORT_OUTLINE: &str = "viewport_rect";

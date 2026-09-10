@@ -14,22 +14,27 @@ pub(crate) fn layout_and_slots(
     match_state: &MatchState,
     persistence: &PersistenceState,
 ) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
-    let art = &current_sidebar_chrome(frontend, match_state)?.command_bar;
-    let layout = layout_on_frame(
-        art,
-        crate::app::state::sidebar_frame(
-            platform,
-            persistence,
-            renderer,
-            &frontend.screen,
-            &match_state.match_presentation.sidebar_layout_spec,
-        ),
-        match_state
-            .match_presentation
-            .sidebar_gadget_state
-            .command_bar_closed,
-    )?;
+    let presentation = &match_state.match_presentation;
+    let frame = crate::app::state::sidebar_frame(
+        platform,
+        persistence,
+        renderer,
+        &frontend.screen,
+        &presentation.sidebar_layout_spec,
+    );
     let multiplayer = !match_state.session_mode().is_single_player();
+    let gadgets = &presentation.sidebar_gadget_state;
+    if let Some(hud) = presentation.sidebar_layout_spec.battle_hud {
+        return crate::ui::sidebar::command_bar::battle_hud_commands(
+            frame,
+            hud.compact,
+            gadgets.battle_command_page,
+            gadgets.command_bar_closed,
+            multiplayer,
+        );
+    }
+    let art = &current_sidebar_chrome(frontend, match_state)?.command_bar;
+    let layout = layout_on_frame(art, frame, gadgets.command_bar_closed)?;
     Some((layout, art.slots[usize::from(multiplayer)].clone()))
 }
 

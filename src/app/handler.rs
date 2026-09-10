@@ -1379,10 +1379,51 @@ impl App {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn pan_touch_camera(input: &mut MatchInputState, dx: f32, dy: f32) {
-    let zoom = input.zoom_level.max(0.01);
+fn pan_touch_camera(input: &mut MatchInputState, frame_scale: f32, dx: f32, dy: f32) {
+    let zoom = input.zoom_level.max(0.01) * frame_scale.max(0.01);
     let position = (input.camera_x + dx / zoom, input.camera_y + dy / zoom);
     crate::app::input::camera::set_camera_position(input, position);
+}
+
+fn cancel_touch_drag(state: &mut AppState) {
+    let input = &mut state.match_state.input;
+    input.cancel_pointer_drag();
+    input.tactical_mouse.record_physical_button(MouseButton::Left, false);
+    crate::app::input::chrome_input::cancel(&mut state.match_state.match_presentation);
+}
+
+fn handoff_to_pointer(state: &mut AppState) {
+    if state.match_state.input.touch_mapper.interrupt_for_pointer() {
+        cancel_touch_drag(state);
+    }
+    state.match_state.input.cursor_from_touch = false;
+}
+
+#[cfg(not(target_os = "linux"))]
+fn touch_surface(state: &AppState, point: winit::dpi::PhysicalPosition<f64>) -> super::input::touch::TouchSurface {
+    use super::input::touch::TouchSurface;
+    let screen = &state.frontend.screen;
+    let (x, y) = (point.x as f32, point.y as f32);
+    let point = state.renderer.tactical_zoom(screen).map_or((x, y), |zoom| zoom.window_to_source(x, y));
+    let chrome = crate::app::input::chrome_input::touch_control_at(
+        &state.match_state.match_presentation,
+        point.0.round() as i32,
+        point.1.round() as i32,
+    );
+    chrome.unwrap_or_else(|| {
+        if crate::app::input::camera::point_on_battlefield(
+            &state.platform,
+            &state.renderer,
+            screen,
+            &state.match_state,
+            &state.persistence,
+            point,
+        ) {
+            TouchSurface::Battlefield
+        } else {
+            TouchSurface::Button { secondary: false }
+        }
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -1588,7 +1629,8 @@ impl ApplicationHandler for App {
                 && !state.match_state.paused()
                 && state.persistence.pending_load.is_none()
             {
-                pan_touch_camera(&mut state.match_state.input, -delta.x, -delta.y);
+                let frame_scale = state.renderer.frame_scale(&state.frontend.screen);
+                pan_touch_camera(&mut state.match_state.input, frame_scale, -delta.x, -delta.y);
                 state.platform.window.request_redraw();
             }
             return;
@@ -1617,7 +1659,19 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let in_game = state.frontend.screen == GameScreen::InGame;
+                let tactical = in_game && !state.match_state.paused();
+                if tactical && !state.match_state.input.cursor_from_touch {
+                    let mouse = &state.match_state.input.tactical_mouse;
+                    if mouse.left_held() || mouse.right_held() {
+                        return;
+                    }
+                }
                 let scale = state.platform.window.scale_factor();
+                let surface = if tactical && touch.phase == winit::event::TouchPhase::Started {
+                    touch_surface(state, touch.location)
+                } else {
+                    super::input::touch::TouchSurface::Battlefield
+                };
                 #[cfg(any(
                     target_os = "android",
                     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
@@ -1626,14 +1680,25 @@ impl ApplicationHandler for App {
                     let hud = crate::app::mobile_hud::gestures(state);
                     state.match_state.input.touch_mapper.set_touch_hud(hud);
                 }
-                let output = state.match_state.input.touch_mapper.translate(
-                    touch,
-                    Instant::now(),
-                    in_game,
-                    scale,
-                );
+                let touch_mapper = &mut state.match_state.input.touch_mapper;
+                let tracked = touch_mapper.tracks_contact(touch.id);
+                let mut output =
+                    touch_mapper.translate_on(touch, Instant::now(), tactical, scale, surface);
+                if !tracked && !touch_mapper.tracks_contact(touch.id) {
+                    return;
+                }
 
                 state.match_state.input.cursor_from_touch = true;
+                if let Some(surface) = output.control_click
+                    && let Some(WindowEvent::CursorMoved { position, .. }) = output.events[0]
+                    && (!tactical || touch_surface(state, position) != surface)
+                {
+                    output.events = Default::default();
+                    output.tapped = false;
+                }
+                if output.cancel_drag {
+                    cancel_touch_drag(state);
+                }
                 #[cfg(target_os = "android")]
                 {
                     let right = output.events.iter().flatten().any(|event| {
@@ -1665,9 +1730,10 @@ impl ApplicationHandler for App {
                     }
                 }
                 if let Some((dx, dy)) = output.pan
-                    && in_game
+                    && tactical
                 {
-                    pan_touch_camera(&mut state.match_state.input, dx, dy);
+                    let frame_scale = state.renderer.frame_scale(&state.frontend.screen);
+                    pan_touch_camera(&mut state.match_state.input, frame_scale, dx, dy);
                 }
 
                 #[cfg(any(
@@ -1680,23 +1746,18 @@ impl ApplicationHandler for App {
                     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
                 ))]
                 let (held, tapped) = (output.held, output.tapped);
-                #[cfg(target_os = "android")]
-                let pinch = output.pinch;
+                let pinch = output.pinch.filter(|_| {
+                    matches!(output.events[0], Some(WindowEvent::CursorMoved { position, .. })
+                        if touch_surface(state, position) == super::input::touch::TouchSurface::Battlefield)
+                });
                 self.dispatching_touch = true;
                 for event in output.events.into_iter().flatten() {
                     self.window_event(event_loop, _id, event);
                 }
-                #[cfg(target_os = "android")]
                 if let Some(factor) = pinch
+                    && tactical
                     && let Some(state) = self.state.as_mut()
-                    && crate::app::mobile_hud::gestures(state)
-                    && crate::app::input::camera::cursor_over_battlefield(
-                        &state.platform,
-                        &state.renderer,
-                        &state.frontend.screen,
-                        &state.match_state,
-                        &state.persistence,
-                    )
+                    && (!cfg!(target_os = "android") || state.persistence.options_profile.touch_controls)
                 {
                     crate::app::input::camera::pinch_zoom(&mut state.match_state.input, factor);
                 }
@@ -2049,6 +2110,7 @@ impl ApplicationHandler for App {
                 );
 
                 if !hidden {
+                    state.match_state.input.edge_scroll = Default::default();
                     Self::resize_surface_for_window_size(
                         &state.platform,
                         &mut state.renderer,
@@ -2186,7 +2248,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
 
                 if !from_touch {
-                    state.match_state.input.cursor_from_touch = false;
+                    handoff_to_pointer(state);
                 }
                 crate::app::state::set_cursor_from_window(
                     &state.platform,
@@ -2204,15 +2266,21 @@ impl ApplicationHandler for App {
                 ..
             } => {
 
-                if edge.is_pressed() {
-                    crate::app::input::cursor::relock_cursor_on_click(
-                        &mut state.platform,
-                        &state.persistence.options_profile,
-                    );
+                if !from_touch {
+                    handoff_to_pointer(state);
+                    if edge.is_pressed() {
+                        crate::app::input::cursor::relock_cursor_on_click(
+                            &mut state.platform,
+                            &state.persistence.options_profile,
+                        );
+                    }
                 }
                 Self::route_input(state, Input::Button(button, edge));
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if !from_touch {
+                    handoff_to_pointer(state);
+                }
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32 / 30.0).clamp(-3.0, 3.0),

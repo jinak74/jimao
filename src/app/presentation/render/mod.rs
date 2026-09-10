@@ -582,6 +582,7 @@ pub(crate) fn render_game(
         &mut state.match_state,
         &state.persistence,
     );
+    state.renderer.sync_battle_hud_art(&state.frontend.mods);
     let sidebar = build_instances::build_sidebar_instances(
         &state.platform,
         &state.renderer,
@@ -945,6 +946,7 @@ pub(crate) fn render_game(
             sidebar_gclock: &sidebar.gclock,
             minimap: &sidebar.minimap,
             viewport_rect: &sidebar.viewport_rect,
+            modern_hud: sidebar.modern_hud,
             smooth_chrome: sidebar.smooth_chrome,
             smooth_command_bar: sidebar.smooth_command_bar,
         },
@@ -1393,6 +1395,8 @@ fn upload_to_gpu(
     );
     pool.upload_following("sidebar_chrome", &sidebar.chrome, ui_camera);
     pool.upload_following("command_bar", &sidebar.command_bar, ui_camera);
+    pool.upload_following("command_bar_text", &sidebar.command_bar_text, ui_camera);
+    pool.upload_following("battle_hud_foreground", &sidebar.hud_foreground, ui_camera);
     pool.upload_following("radar_anim", &sidebar.radar_anim, ui_camera);
     pool.upload_following("sidebar_cameo", &sidebar.cameo, ui_camera);
     pool.upload_following("sidebar_cameo_hover", &sidebar.cameo_hover, ui_camera);

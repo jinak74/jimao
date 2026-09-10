@@ -215,6 +215,7 @@ pub struct SidebarChromeLayoutSpec {
 
     pub strip_footer: f32,
     pub power_bar_tile_height: f32,
+    pub battle_hud: Option<super::BattleHudLayout>,
 }
 
 impl SidebarChromeLayoutSpec {

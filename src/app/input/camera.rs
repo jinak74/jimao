@@ -586,12 +586,12 @@ pub(crate) fn edge_scroll_intent(
     view_w: i32,
     view_h: i32,
 ) -> Option<ScrollDir> {
-    if view_w <= 0 || view_h <= 0 {
+    if !(0.0..view_w as f32).contains(&cursor.0) || !(0.0..view_h as f32).contains(&cursor.1) {
         return None;
     }
     let x = cursor.0.floor() as i32;
     let y = cursor.1.floor() as i32;
-    (x <= 0 || y <= 0 || x >= view_w - 1 || y >= view_h - 1)
+    (x == 0 || y == 0 || x == view_w - 1 || y == view_h - 1)
         .then(|| scroll_dir_from_octant(edge_scroll_octant(x, y, view_w, view_h)))
 }
 
@@ -1478,7 +1478,7 @@ pub(crate) fn wheel_zoom(input: &mut MatchInputState, lines: f32) {
     ease_zoom_around(input, anchor, target);
 }
 
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn pinch_zoom(input: &mut MatchInputState, factor: f32) {
     wheel_zoom(input, factor.log2() * NOTCHES_PER_DOUBLING);
 }
@@ -1574,15 +1574,27 @@ pub(crate) fn cursor_over_battlefield(
     match_state: &MatchState,
     persistence: &PersistenceState,
 ) -> bool {
-    viewport_contains(
-        tactical_viewport_px(
-            platform,
-            renderer,
-            screen,
-            &match_state.match_presentation,
-            persistence,
-        ),
+    point_on_battlefield(
+        platform,
+        renderer,
+        screen,
+        match_state,
+        persistence,
         match_state.input.cursor_position(),
+    )
+}
+
+pub(crate) fn point_on_battlefield(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: &MatchState,
+    persistence: &PersistenceState,
+    point: (f32, f32),
+) -> bool {
+    viewport_contains(
+        tactical_viewport_px(platform, renderer, screen, &match_state.match_presentation, persistence),
+        point,
     )
 }
 
@@ -2348,6 +2360,14 @@ pub(crate) fn edge_scroll_cursor_state(
 #[cfg(all(test, tests_app_input_a_c))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_outside_a_resized_view_does_not_scroll_it() {
+        assert_eq!(edge_scroll_intent((843.0, 311.0), 800, 520), None);
+        assert_eq!(edge_scroll_intent((-1.0, 160.0), 800, 520), None);
+        assert_eq!(edge_scroll_intent((220.0, 520.0), 800, 520), None);
+        assert_eq!(edge_scroll_intent((799.0, 260.0), 800, 520), Some(ScrollDir::E));
+    }
 
     #[test]
     fn right_drag_threshold_is_physical_pixels_at_every_resolution_zoom() {

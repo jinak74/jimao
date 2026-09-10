@@ -37,6 +37,7 @@ pub(crate) mod render_pose;
 pub(crate) mod screen_shake;
 pub(crate) mod selection_brackets;
 pub(crate) mod sidebar_build;
+mod battle_hud;
 pub(crate) mod sidebar_gadgets;
 pub(crate) mod sidebar_render;
 pub(crate) mod sidebar_surface;

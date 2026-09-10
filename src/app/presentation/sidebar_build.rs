@@ -425,7 +425,7 @@ pub(crate) fn superweapon_status_label<'a>(
     })
 }
 
-fn cameo_status_text<'a>(
+pub(super) fn cameo_status_text<'a>(
     item: &crate::ui::sidebar::SidebarItem,
     labels: CameoStatusLabels<'a>,
 ) -> Option<&'a str> {
@@ -445,13 +445,13 @@ fn status_text_precedes_clock(item: &crate::ui::sidebar::SidebarItem) -> bool {
     item.super_weapon_display.is_some() || item.is_ready
 }
 
-fn structure_queue_badges(frontend: &FrontendState, match_state: &MatchState) -> bool {
+pub(super) fn structure_queue_badges(frontend: &FrontendState, match_state: &MatchState) -> bool {
     cfg!(feature = "phobos")
         || crate::app::state::active_rules(frontend, match_state)
             .is_some_and(|rules| rules.general.building_production_queue)
 }
 
-fn shows_queue_badge(item: &crate::ui::sidebar::SidebarItem, structure_badges: bool) -> bool {
+pub(super) fn shows_queue_badge(item: &crate::ui::sidebar::SidebarItem, structure_badges: bool) -> bool {
 
     if item.is_superweapon {
         return item.queued_count > 1;
@@ -465,7 +465,7 @@ fn shows_queue_badge(item: &crate::ui::sidebar::SidebarItem, structure_badges: b
     counts && (item.queued_count > 1 || (item.queued_count > 0 && !item.is_held_this_type))
 }
 
-fn queue_badge_text(
+pub(super) fn queue_badge_text(
     input: &MatchInputState,
     item: &crate::ui::sidebar::SidebarItem,
     has_queue_badge: bool,
@@ -670,6 +670,7 @@ pub(crate) fn build_sidebar_cameo_instances(
     let co = [match_state.input.camera_x, match_state.input.camera_y];
     let chrome =
         crate::app::presentation::sidebar_render::current_sidebar_chrome(frontend, match_state);
+    let modern = match_state.match_presentation.sidebar_layout_spec.battle_hud.is_some();
     let gclock_frames: &[SidebarChromeEntry] =
         chrome.map(|a| a.gclock_frames.as_slice()).unwrap_or(&[]);
     let mut hover = Vec::new();
@@ -692,10 +693,20 @@ pub(crate) fn build_sidebar_cameo_instances(
             atlas.cameo(&item.type_id, item.alt_cameo)
         };
         let slot = item.cameo_rect();
+        let picture = if modern {
+            Rect {
+                x: slot.x + 2.0,
+                y: slot.y + 2.0,
+                w: (slot.w - 4.0).max(0.0),
+                h: (slot.h - 4.0).max(0.0),
+            }
+        } else {
+            slot
+        };
 
         if let Some(entry) = entry
             && let Some(cameo_rect) = place_canvas_crop_in_slot(
-                slot,
+                picture,
                 entry.canvas_size,
                 entry.crop_origin,
                 entry.pixel_size,
@@ -723,6 +734,9 @@ pub(crate) fn build_sidebar_cameo_instances(
                 },
                 hover_tint,
             );
+        }
+        if modern {
+            continue;
         }
         if shows_build_clock(item)
             && let Some(instance) = build_cameo_clock_instance(gclock_frames, item, slot, co)
@@ -803,7 +817,7 @@ pub(crate) fn build_sidebar_cameo_instances(
         }
     }
 
-    if let Some(mask) = chrome.and_then(|atlas| atlas.darken.as_ref()) {
+    if let Some(mask) = chrome.filter(|_| !modern).and_then(|atlas| atlas.darken.as_ref()) {
         flash.extend(
             view.flash_empty_slots
                 .iter()

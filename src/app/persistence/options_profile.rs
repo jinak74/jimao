@@ -250,7 +250,7 @@ impl Default for RetailOptionsProfile {
             zoom: crate::ui::main_menu_dialogs::options::Zoom::Auto,
             original_shape: false,
             sidebar: crate::ui::main_menu_dialogs::options::SidebarSize::Normal,
-            sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns::Two,
+            sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns::default(),
             yr_original_style: false,
             skip_intro: false,
             show_string_keys: false,
@@ -1557,7 +1557,7 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[JIM]\nZoom
 
         assert_eq!(
             defaults.retained_profile.sidebar_columns,
-            SidebarColumns::Two
+            SidebarColumns::Three
         );
         assert!(!defaults.retained_profile.yr_original_style);
 

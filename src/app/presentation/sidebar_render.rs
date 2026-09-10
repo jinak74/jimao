@@ -172,8 +172,53 @@ pub(crate) fn sidebar_layout_spec(
     persistence: &PersistenceState,
 ) -> crate::ui::sidebar::SidebarChromeLayoutSpec {
     let theme = current_sidebar_theme(frontend, match_state);
-
     let map_picture = platform.capture_presentation.map_picture;
+    let presentation = &match_state.match_presentation;
+    let custom = frontend.mods.battle_hud();
+    let built_in = presentation.mod_layout_ini.is_none()
+        && presentation.player_layout_text.iter().all(u8::is_ascii_whitespace)
+        && presentation.layout_edit.is_none();
+    #[cfg(any(
+        target_os = "android",
+        all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+    ))]
+    let built_in = built_in && !crate::app::mobile_hud::active();
+    if !map_picture && (frontend.mods.battle_hud_declared() || built_in) {
+        let window = platform.capture_client_size.unwrap_or_else(|| platform.window.inner_size());
+        let scale = platform.window.scale_factor().max(1.0) as f32;
+        let logical_width = window.width as f32 / scale;
+        let logical_height = window.height as f32 / scale;
+        let touch = cfg!(target_os = "android");
+        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        let touch = touch || crate::web::browser_touch_controls();
+        let compact = touch || logical_height < 480.0 || logical_width < 900.0;
+        let prefs = custom.map_or_else(Default::default, |hud| hud.layout_for(compact));
+        let size = persistence.sidebar_size(platform.capture_choices());
+        let requested_scale = size.percent(window.width, window.height) as f32 / 100.0;
+        let available_height = window.height as f32 / requested_scale.max(scale);
+        let configured_columns = persistence.options_profile.sidebar_columns.count();
+        let columns = prefs.slots.map_or(configured_columns, usize::from);
+        return sidebar::SidebarChromeLayoutSpec::battle_hud(
+            theme,
+            sidebar::BattleHudSettings {
+                compact,
+                available_height,
+                panel_width: prefs.panel_width,
+                minimap_size: prefs.minimap_size,
+                margin: prefs.margin,
+                gap: prefs.gap,
+                columns,
+                show_minimap: prefs.show_minimap.unwrap_or(true),
+                show_resources: prefs.show_resource_strip.unwrap_or(true),
+                dock: if prefs.dock == Some(crate::ui::battle_hud_mod::HudDock::Left) {
+                    sidebar::Edge::Left
+                } else {
+                    sidebar::Edge::Right
+                },
+            },
+        );
+    }
+
     let mut spec = crate::ui::sidebar::SidebarChromeLayoutSpec::for_theme_and_positions(
         theme,
         gdi_positions(frontend, match_state),
@@ -322,6 +367,8 @@ fn refresh_projection(
     persistence: &PersistenceState,
     reuse_sim_inputs: bool,
 ) {
+    let spec = sidebar_layout_spec(platform, frontend, match_state, persistence);
+    match_state.match_presentation.sidebar_layout_spec = spec;
     refresh_radar_animation_source(
         platform,
         renderer,
@@ -332,8 +379,6 @@ fn refresh_projection(
         audio,
         persistence,
     );
-    let spec = sidebar_layout_spec(platform, frontend, match_state, persistence);
-    match_state.match_presentation.sidebar_layout_spec = spec;
     refresh_added_parts(platform, frontend, match_state);
 
     let sidebar_frame = crate::app::state::sidebar_frame(
@@ -504,29 +549,32 @@ fn refresh_projection(
         .sidebar_projection
         .model
         .displayed_credits_or_seed(&owner_name, inputs.credits);
-    let (
+    let [
         tab_btn_size,
         repair_btn_size,
         sell_btn_size,
         scroll_down_btn_size,
         scroll_up_btn_size,
-        top_btn_sizes,
-    ) = {
+        diplomacy_btn_size,
+        options_btn_size,
+    ] = spec.battle_hud_button_sizes().unwrap_or_else(|| {
         let atlas = current_sidebar_chrome(frontend, match_state);
         let size = |part| {
             atlas
                 .and_then(|atlas| atlas.art(part, ArtKey::Art, 0))
                 .map(|entry| entry.pixel_size)
         };
-        (
+        [
             size(SidebarPart::Buildings),
             size(SidebarPart::Repair),
             size(SidebarPart::Sell),
             size(SidebarPart::ScrollDown),
             size(SidebarPart::ScrollUp),
-            [SidebarPart::Diplomacy, SidebarPart::Options].map(size),
-        )
-    };
+            size(SidebarPart::Diplomacy),
+            size(SidebarPart::Options),
+        ]
+    });
+    let top_btn_sizes = [diplomacy_btn_size, options_btn_size];
 
     let armed_entry = match_state
         .input
@@ -827,13 +875,15 @@ fn shows_alt_cameo(
 }
 
 pub(crate) fn minimap_shown(presentation: &MatchPresentationState) -> bool {
-    presentation
-        .sidebar_layout_spec
-        .shows(crate::ui::sidebar::SidebarPart::Radar)
-        && presentation
-            .radar_anim
-            .as_ref()
-            .is_none_or(|ra| ra.is_minimap_visible())
+    let spec = presentation.sidebar_layout_spec;
+    if !spec.shows(crate::ui::sidebar::SidebarPart::Radar) {
+        return false;
+    }
+    if spec.battle_hud.is_some() {
+        return presentation.has_radar
+            || presentation.sidebar_projection.view().is_some_and(|view| view.observer.is_some());
+    }
+    presentation.radar_anim.as_ref().is_none_or(|ra| ra.is_minimap_visible())
 }
 
 pub(crate) fn is_cursor_over_radar_gadget(
@@ -1150,7 +1200,8 @@ pub(crate) fn active_minimap_screen_rect(
     match_state: &MatchState,
     persistence: &PersistenceState,
 ) -> crate::ui::sidebar::Rect {
-    if current_sidebar_chrome(frontend, match_state).is_some() {
+    let spec = &match_state.match_presentation.sidebar_layout_spec;
+    if spec.battle_hud.is_some() || current_sidebar_chrome(frontend, match_state).is_some() {
         current_sidebar_layout(
             platform,
             renderer,
@@ -1158,7 +1209,7 @@ pub(crate) fn active_minimap_screen_rect(
             &match_state.match_presentation,
             persistence,
         )
-        .minimap_rect(&match_state.match_presentation.sidebar_layout_spec)
+        .minimap_rect(spec)
     } else {
 
         let (_, sh) = crate::app::state::sidebar_frame(
@@ -1294,7 +1345,17 @@ fn refresh_radar_animation_source(
     audio: &mut AppAudioRuntime,
     persistence: &PersistenceState,
 ) {
-    let Some(resolved) = current_sidebar_resolution(frontend, match_state) else {
+    let presentation = &match_state.match_presentation;
+    let modern = presentation.sidebar_layout_spec.battle_hud.is_some();
+    if modern
+        && presentation.radar_anim.is_none()
+        && presentation.radar_animation_source.is_none()
+        && !crate::app::radar_movie::has_pending(presentation)
+    {
+        return;
+    }
+    let resolved = (!modern).then(|| current_sidebar_resolution(frontend, match_state)).flatten();
+    let Some(resolved) = resolved else {
         let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
         crate::app::radar_movie::retire(
             platform,

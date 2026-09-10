@@ -32,6 +32,9 @@ enum Storage {
 }
 
 impl ModFolder {
+    pub const BATTLE_HUD_CONFIG: &str = "battle-hud.json";
+    pub const BATTLE_HUD_ART: &str = "battle-hud";
+
     pub fn loose(path: PathBuf) -> Self {
         Self(Storage::Loose(path))
     }
@@ -61,6 +64,59 @@ impl ModFolder {
             Storage::Prepared(_) => true,
         }
     }
+
+    /// Reads a loose file from the active MOD using a portable relative path.
+    pub fn read_bounded_file(&self, relative: &str, limit: usize) -> io::Result<Vec<u8>> {
+        use super::{case_insensitive_path, file_system};
+
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        let components = relative.split('/');
+        if relative.len() > 240
+            || components.clone().any(|name| {
+                !name.starts_with(|character: char| character.is_ascii_alphanumeric())
+                    || name.ends_with('.')
+                    || !name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            })
+        {
+            return Err(invalid("unsafe MOD file path"));
+        }
+
+        let mut path = self.path().to_owned();
+        for name in components {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            {
+                let metadata = file_system::symlink_metadata(&path)?;
+                if !metadata.is_dir() || file_system::is_link(&metadata) {
+                    return Err(invalid("MOD file path must use ordinary directories"));
+                }
+            }
+            path = case_insensitive_path::find(&path, name).ok_or(io::ErrorKind::NotFound)?;
+        }
+
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let bytes = {
+            use std::io::Read;
+
+            let file = file_system::regular_file(&path)?;
+            let mut output = Vec::new();
+            file.take((limit as u64).saturating_add(1))
+                .read_to_end(&mut output)?;
+            output
+        };
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let bytes = file_system::read_admitted::<io::Error>(&path, |size| {
+            if size > limit as u64 {
+                return Err(invalid("MOD file size exceeds the limit"));
+            }
+            Ok(())
+        })?;
+        if bytes.len() > limit {
+            return Err(invalid("MOD file size exceeds the limit"));
+        }
+        Ok(bytes)
+    }
 }
 
 impl Deref for ModFolder {
@@ -89,6 +145,7 @@ mod native {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use crate::util::file_system::{is_link, regular_file};
+    use super::ModFolder;
     use tempfile::TempDir;
     use zip::ZipReadOptions;
     use zip::read::Config;
@@ -198,6 +255,7 @@ mod native {
             "taunts",
             "hd_art",
             "widescreen",
+            ModFolder::BATTLE_HUD_ART,
         ]
         .iter()
         .any(|asset| asset.eq_ignore_ascii_case(name))
@@ -216,7 +274,8 @@ mod native {
             if !ignored(&name)
                 && (kind.is_dir() && asset_directory(&name)
                     || kind.is_file()
-                        && Path::new(&name)
+                        && (name.eq_ignore_ascii_case(ModFolder::BATTLE_HUD_CONFIG)
+                            || Path::new(&name)
                             .extension()
                             .and_then(|ext| ext.to_str())
                             .is_some_and(|ext| {
@@ -227,7 +286,7 @@ mod native {
                                 ]
                                 .iter()
                                 .any(|asset| asset.eq_ignore_ascii_case(ext))
-                            }))
+                            })))
             {
                 return Ok(true);
             }
@@ -257,6 +316,12 @@ mod native {
             let path = entry.path();
             let kind = entry.file_type()?;
             let key = name.to_ascii_lowercase();
+            if (kind.is_dir() && key == ModFolder::BATTLE_HUD_ART)
+                || (kind.is_file() && key == ModFolder::BATTLE_HUD_CONFIG)
+            {
+                metadata.push((path, PathBuf::from(name)));
+                continue;
+            }
             let part = if kind.is_dir() {
 
                 if asset_directory(&name) {
@@ -305,7 +370,12 @@ mod native {
             merge.in_part.clear();
             for (source, relative) in &self.metadata {
                 merge.entry()?;
-                merge.loose_file(source, relative)?;
+                if fs::symlink_metadata(source)?.is_dir() {
+                    merge.destination(relative, true)?;
+                    merge.directory(source, relative, 0)?;
+                } else {
+                    merge.loose_file(source, relative)?;
+                }
             }
             check_stop(merge.stop)
         }
@@ -1158,6 +1228,53 @@ mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn battle_hud_assets_keep_their_namespace_in_loose_and_prepared_mods() {
+        let root = tempfile::tempdir().unwrap();
+        write_files(root.path(), &[
+            ("BATTLE-HUD.JSON", br#"{"version":1}"#),
+            ("Battle-Hud/Local.PNG", b"local sprite"),
+        ]);
+        let loose = ModFolder::open(root.path(), None).unwrap();
+        assert!(!loose.is_prepared());
+        assert!(loose.read_bounded_file("battle-hud/local.png", 5).is_err());
+        assert!(loose.read_bounded_file("battle-hud/../BATTLE-HUD.JSON", 50).is_err());
+        assert!(loose.read_bounded_file("C:/BATTLE-HUD.JSON", 50).is_err());
+        write_zip(
+            &root.path().join("Base.zip"),
+            &[
+                ("Rules.ini", b"base rules"),
+                ("battle-hud/local.png", b"archived previous sprite"),
+                ("battle-hud/packaged.png", b"archived sprite"),
+            ],
+            zip::CompressionMethod::Stored,
+        );
+        let prepared = ModFolder::open(root.path(), None).unwrap();
+        assert!(prepared.is_prepared());
+        for (file, bytes) in [
+            (ModFolder::BATTLE_HUD_CONFIG, br#"{"version":1}"#.as_slice()),
+            ("battle-hud/local.png", b"local sprite"),
+            ("battle-hud/packaged.png", b"archived sprite"),
+            ("rules.ini", b"base rules"),
+        ] {
+            assert_eq!(prepared.read_bounded_file(file, 64).unwrap(), bytes);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_mod_read_refuses_file_and_directory_links() {
+        let outside = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.png"), b"outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.png"), root.path().join("linked.png"))
+            .unwrap();
+        let folder = ModFolder::loose(root.path().to_owned());
+        assert!(folder.read_bounded_file("linked-dir/secret.png", 64).is_err());
+        assert!(folder.read_bounded_file("linked.png", 64).is_err());
     }
 
     #[test]

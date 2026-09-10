@@ -432,8 +432,8 @@ fn saved_row<T: Copy>(all: &[T], index: i32) -> T {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SidebarColumns {
-    #[default]
     Two,
+    #[default]
     Three,
     Four,
     Five,

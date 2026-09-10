@@ -13,6 +13,7 @@ use crate::app::renderer_state::RendererState;
 pub(crate) struct CommandBarPlaces {
     pub(crate) rects: [Option<Rect>; 12],
     pub(crate) thumb_id: u16,
+    page_count: usize,
 }
 
 pub(crate) fn places(
@@ -71,6 +72,7 @@ fn places_for(
     CommandBarPlaces {
         rects,
         thumb_id: if closed { 0xF1 } else { 0xF0 },
+        page_count: layout.map_or(1, |(layout, _)| layout.page_count),
     }
 }
 
@@ -116,7 +118,9 @@ pub(crate) fn tooltips(places: &CommandBarPlaces) -> Vec<(u16, Rect, &'static st
         tips.push((
             id,
             rect,
-            if id == 0xF0 {
+            if places.page_count > 1 {
+                "JIM:BattleHudMoreCommands"
+            } else if id == 0xF0 {
                 "Tip:ThumbOpen"
             } else {
                 "Tip:ThumbClosed"
@@ -139,6 +143,12 @@ pub(super) fn apply(
     right: bool,
 ) -> bool {
     if id == 0xF0 || id == 0xF1 {
+        let page_count = places(platform, renderer, frontend, match_state, persistence).page_count;
+        if page_count > 1 {
+            let gadgets = &mut match_state.match_presentation.sidebar_gadget_state;
+            gadgets.battle_command_page = (gadgets.battle_command_page + 1) % page_count;
+            return true;
+        }
         let opening = id == 0xF1;
 
         if opening
