@@ -151,8 +151,10 @@ impl CsfFile {
                 (&mut table.entries, md_table.entries)
             {
                 for (key, value) in md {
-                    if !base.contains_key(&key) {
-                        base.insert(key, value);
+                    // Entry keeps one hash for the miss path instead of contains_key+insert.
+                    use std::collections::hash_map::Entry;
+                    if let Entry::Vacant(slot) = base.entry(key) {
+                        slot.insert(value);
                         added += 1;
                     }
                 }

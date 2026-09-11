@@ -31,7 +31,7 @@ pub(crate) fn neighbour_ids(scratch: &RmgScratch, region: i32, region_count: i32
 
 pub(crate) fn border_cells_of(scratch: &RmgScratch, region: i32) -> Vec<(i32, i32)> {
     let width = scratch.width() as i32;
-    let mut border = Vec::new();
+    let mut border = Vec::with_capacity(width.max(0) as usize);
     for y in 0..width {
         for x in 0..width {
             if !scratch.in_diamond(x, y) || scratch.get(x, y).region != region {

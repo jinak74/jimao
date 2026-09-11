@@ -1067,7 +1067,7 @@ pub(crate) fn compute_type_select_box_mutation_with_playfield(
     require_playfield_membership: bool,
 ) -> SelectionMutation {
     let entities = source.entities();
-    let mut represented_types = Vec::new();
+    let mut represented_types = Vec::with_capacity(screen_order.len());
     for &id in screen_order {
         let Some(entity) = entities.get(id) else {
             continue;
@@ -1091,7 +1091,7 @@ pub(crate) fn compute_type_select_box_mutation_with_playfield(
     }
 
     let control = source.selection_control();
-    let mut select = Vec::new();
+    let mut select = Vec::with_capacity(represented_types.len());
     for type_ref in represented_types {
         select.extend(matching_type_group(
             source,

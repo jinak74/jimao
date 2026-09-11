@@ -2876,7 +2876,7 @@ fn bridge_layer_test_fixture() -> (
         CellListInsertion::PrependNonBuilding,
     );
 
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(10);
     for ry in 0..10 {
         for rx in 0..10 {
             cells.push(test_terrain_cell(rx, ry));

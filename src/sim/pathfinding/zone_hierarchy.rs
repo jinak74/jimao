@@ -569,7 +569,8 @@ impl MarkedZones {
 
 impl FromIterator<ZoneId> for MarkedZones {
     fn from_iter<I: IntoIterator<Item = ZoneId>>(zones: I) -> Self {
-        let mut bits = Vec::new();
+        let zones = zones.into_iter();
+        let mut bits = Vec::with_capacity(zones.size_hint().0);
         for zone in zones {
             let zone = zone as usize;
             if bits.len() <= zone / 64 {

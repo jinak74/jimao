@@ -192,7 +192,8 @@ mod native {
     }
 
     fn check_part_names<'a>(parts: impl IntoIterator<Item = &'a Part>) -> io::Result<()> {
-        let mut names = HashSet::new();
+        let parts: Vec<_> = parts.into_iter().collect();
+        let mut names = HashSet::with_capacity(parts.len());
         for part in parts {
             if !names.insert(part.name.to_ascii_lowercase()) {
                 return Err(invalid(format!(
@@ -740,7 +741,7 @@ mod native {
             }
 
             pub fn add_paths(&mut self, sources: &[PathBuf]) -> io::Result<bool> {
-                let mut added = Vec::new();
+                let mut added = Vec::with_capacity(sources.len());
                 for path in sources {
                     if self
                         .parts

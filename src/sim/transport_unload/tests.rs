@@ -162,7 +162,7 @@ impl Fixture {
                 .is_some_and(|object| object.open_topped);
             (t.position.rx(), t.position.ry(), open_topped)
         };
-        let mut ids = Vec::new();
+        let mut ids = Vec::with_capacity(count);
         for i in 0..count {
             let cell = (trx + 2 + i as u16, try_ + 2);
             let water = self
@@ -288,7 +288,7 @@ impl Fixture {
         ids: &[u64],
         max_ticks: usize,
     ) -> Vec<(u64, u32, MissionId)> {
-        let mut order = Vec::new();
+        let mut order = Vec::with_capacity(max_ticks);
         for _ in 0..max_ticks {
             self.tick();
             for &id in ids {

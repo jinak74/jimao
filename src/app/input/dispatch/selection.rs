@@ -141,7 +141,7 @@ pub(crate) fn selected_stable_ids_in_order(
     let Some(sim) = sim else {
         return Vec::new();
     };
-    let mut ordered = Vec::new();
+    let mut ordered = Vec::with_capacity(selection_order.len());
     for &id in selection_order {
         if let Some(entity) = sim.entities().get(id)
             && (selection_order_pending || entity.seldom.selection.is_selected())

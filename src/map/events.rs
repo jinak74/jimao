@@ -45,7 +45,7 @@ pub fn parse_events(ini: &IniFile) -> EventMap {
         return HashMap::new();
     };
 
-    let mut events: EventMap = HashMap::new();
+    let mut events: EventMap = HashMap::with_capacity(section.entry_count());
     for key in section.keys() {
 
         let raw_value = section.read_string(key, "", 512);
@@ -72,7 +72,7 @@ fn parse_event_conditions(raw: &str) -> Vec<EventCondition> {
     let number = crt_atoi;
     let mut tokens = strtok(raw, &[',']);
     let count = tokens.next().map(number).unwrap_or(0);
-    let mut conditions = Vec::new();
+    let mut conditions = Vec::with_capacity(usize::try_from(count.max(0)).unwrap_or(0));
     for _ in 0..count {
 
         let (Some(kind), Some(parameter_type), Some(parameter)) =

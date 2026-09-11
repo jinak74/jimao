@@ -1735,7 +1735,7 @@ impl Simulation {
             crate::util::lepton::lepton_to_cell_packed(coord.y),
         );
         let mut context = super::lifecycle::UninitContext::new(rules).with_effects(frame_effects);
-        let mut displaced = Vec::new();
+        let mut displaced = Vec::with_capacity(foundation.len());
         for (dx, dy) in foundation {
             let terrain = self.resolved_terrain.as_ref()?;
             let cell = terrain

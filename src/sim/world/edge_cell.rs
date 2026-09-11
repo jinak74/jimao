@@ -161,7 +161,7 @@ mod tests {
         let mut expected_rng = SimRng::new(0xAA44_0002);
         let _unused_start_draw = expected_rng.next_range_u32_inclusive(1, 100);
         assert_eq!(_unused_start_draw, 61);
-        let mut candidates = Vec::new();
+        let mut candidates = Vec::with_capacity(100);
         for local_u in 0..100 {
             let candidate = (0..15)
                 .map(|offset| local_to_packed_cell(bounds, local_u, 200 + offset))

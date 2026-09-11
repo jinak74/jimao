@@ -248,7 +248,8 @@ impl CooperativeCampaignText {
                 None => return None,
             }
         }
-        let mut variants = Vec::new();
+        // Retail cooperative save keeps at most 10 trailing variant ints.
+        let mut variants = Vec::with_capacity(10);
         for token in tokens.by_ref() {
             let value = crate::rules::ini_value::crt_atoi(token);
             if value < 0 {
@@ -279,7 +280,7 @@ impl CooperativeCampaignText {
 }
 
 pub(crate) fn encode_name(name: &[u8]) -> String {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(name.len());
     for &byte in name {
         if byte == 0 || out.len() >= 0x3FD {
             break;
@@ -313,7 +314,8 @@ fn decode_name(text: &[u8]) -> Vec<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     };
-    let mut out = Vec::new();
+    // Decoded name is never longer than the encoded byte stream.
+    let mut out = Vec::with_capacity(text.len());
     let mut index = 0;
     while index < text.len() {
         if text[index] != b'=' {

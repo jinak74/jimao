@@ -684,7 +684,7 @@ impl PictureBudget {
         let demand = self.take_demand();
         self.stats.misses += demand.len() as u64;
         let mut files: Vec<(PictureFile, Vec<u32>)> = Vec::new();
-        let mut file_index: HashMap<PictureFile, usize> = HashMap::new();
+        let mut file_index: HashMap<PictureFile, usize> = HashMap::with_capacity(demand.len());
         for slot in demand {
             let it = &self.slots[slot as usize];
             if it.page.is_some() || it.failed {

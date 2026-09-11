@@ -842,7 +842,7 @@ mod tests {
                     }
                 }
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                let mut reads = Vec::new();
+                let mut reads = Vec::with_capacity(records.len());
                 for (record, light) in records.iter().enumerate() {
                     for (variant, renderer) in renderers.iter().enumerate() {
                         if variant == 1 {

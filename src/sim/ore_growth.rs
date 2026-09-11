@@ -2360,7 +2360,7 @@ SpreadPercentage=.06
             let mut state = make_state(8, 8);
             state.reset_native_tiberium_classes(tiberium_types.len(), 0);
             let mut rng = SimRng::new(3);
-            let mut fired = Vec::new();
+            let mut fired = Vec::with_capacity(1400);
             for frame in 0..1400u32 {
                 let before = state.native_tiberium_state().classes[0].growth_timer;
                 state.tick_native_growth_driver(

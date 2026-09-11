@@ -1366,7 +1366,7 @@ pub mod test_glb {
                 bin.push(0);
             }
             let length = 12 + 8 + json.len() + 8 + bin.len();
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(length);
             out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
             out.extend_from_slice(&2u32.to_le_bytes());
             out.extend_from_slice(&(length as u32).to_le_bytes());

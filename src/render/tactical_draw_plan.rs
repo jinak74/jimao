@@ -151,7 +151,8 @@ impl TacticalDrawPlan {
 
     pub fn build(inputs: impl IntoIterator<Item = TacticalDrawInput>) -> Self {
         let mut plan = Self::default();
-        let mut entries = Vec::new();
+        let inputs: Vec<_> = inputs.into_iter().collect();
+        let mut entries = Vec::with_capacity(inputs.len());
 
         for input in inputs {
             match input {

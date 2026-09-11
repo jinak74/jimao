@@ -217,7 +217,7 @@ mod first_launch {
         }
         drives.extend(real_folder(home, ".wine/drive_c"));
 
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(drives.len());
         for drive in &drives {
             game_folders_below(drive, &mut found);
         }

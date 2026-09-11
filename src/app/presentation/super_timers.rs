@@ -283,7 +283,8 @@ impl TimerDock {
         } else {
             block.push(DockRow::Toggle);
         }
-        let mut rows = Vec::new();
+        // Rows hold every non-super line plus the dock block once.
+        let mut rows = Vec::with_capacity(lines.len().saturating_add(block.len()));
         let mut inserted = false;
         for (i, line) in lines.iter().enumerate() {
             if matches!(line.source, TimerSource::Super(_)) {

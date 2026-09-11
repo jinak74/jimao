@@ -1539,7 +1539,7 @@ pub fn superweapon_views_for_owner(
     };
     let current_frame = sim.session.binary_frame() as i32;
     let ares = rules.ares_form();
-    let mut views = Vec::new();
+    let mut views = Vec::with_capacity(weapons.len());
     for inst in weapons.values() {
         if !inst.is_active {
             continue;

@@ -864,7 +864,7 @@ pub(crate) fn tick_idle_actions(
     rng: &mut crate::sim::rng::SimRng,
     frame: u32,
 ) -> Vec<(u64, i32)> {
-    let mut fidgets = Vec::new();
+    let mut fidgets = Vec::with_capacity(order.len());
     for &id in order {
         let Some(entity) = entities.get_mut(id) else {
             continue;

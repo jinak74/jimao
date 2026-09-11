@@ -152,7 +152,7 @@ fn classify(normalized: &str) -> Vec<RecognizedSwitch> {
     if normalized.contains(CD_MEDIA_SWITCH) {
         return vec![RecognizedSwitch::CdMedia];
     }
-    let mut matched = Vec::new();
+    let mut matched = Vec::with_capacity(SUBSTRING_SWITCHES.len());
     for &(switch, falls_through) in SUBSTRING_SWITCHES {
         if !normalized.contains(switch) {
             continue;

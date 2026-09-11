@@ -305,7 +305,7 @@ impl CenteredShapeStrip {
         let word = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
         let [canvas_w, canvas_h] = picture.canvas;
         let mut frames = Vec::with_capacity(sprites.len());
-        let mut placed: Vec<(&PageSprite, [u32; 2])> = Vec::new();
+        let mut placed: Vec<(&PageSprite, [u32; 2])> = Vec::with_capacity(sprites.len());
         let mut x = gap;
         for sprite in &sprites {
             let Some(sprite) = sprite else {

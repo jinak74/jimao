@@ -818,10 +818,12 @@ impl EvaRegistry {
                     continue;
                 };
                 let id = name.to_ascii_uppercase();
-                if names.contains_key(&id) {
+                use std::collections::hash_map::Entry;
+                // Skip duplicate EVA names with one map probe.
+                let Entry::Vacant(slot) = names.entry(id) else {
                     continue;
-                }
-                names.insert(id, entries.len());
+                };
+                slot.insert(entries.len());
                 let mut entry = EvaEntry::from_section(name, ini.section(name));
                 if ares_way {
                     entry.read_extra_columns(ini.section(name), &extra_tags);

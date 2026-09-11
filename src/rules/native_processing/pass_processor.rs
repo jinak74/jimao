@@ -518,7 +518,7 @@ impl RulesPassProcessor {
         let Some(tokens) = section.read_list(key, 0x80) else {
             return Ok(current.to_vec());
         };
-        let mut members = Vec::new();
+        let mut members = Vec::with_capacity(tokens.len());
         for token in tokens {
             let country = self.country_index_of_name(token);
             let expansion = if country != -1 {
@@ -735,7 +735,7 @@ impl RulesPassProcessor {
         capacity: usize,
     ) -> Option<Vec<String>> {
         let tokens = section.read_list(key, capacity)?;
-        let mut resolved = Vec::new();
+        let mut resolved = Vec::with_capacity(tokens.len());
         for token in tokens {
             for family in [
                 RulesTypeFamily::Infantry,
@@ -1074,7 +1074,7 @@ impl RulesPassProcessor {
         }
         ini.replace_first_section(colors);
 
-        let mut rules_bodies = HashSet::new();
+        let mut rules_bodies = HashSet::with_capacity(PROJECTED_RULE_TYPE_FAMILIES.len());
         for &(_, family) in PROJECTED_RULE_TYPE_FAMILIES {
             if let Some(members) = self.families.get(&family) {
                 for member in members {

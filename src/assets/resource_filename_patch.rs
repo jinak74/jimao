@@ -440,7 +440,7 @@ pub(crate) fn read(
 
 #[cfg(test)]
 pub(crate) fn fixture(records: &[(u32, &[u8])]) -> Vec<u8> {
-    let mut patch = Vec::new();
+    let mut patch = Vec::with_capacity(records.len());
     for &(address, data) in records {
         patch.extend(address.to_le_bytes());
         patch.extend((data.len() as u32).to_le_bytes());

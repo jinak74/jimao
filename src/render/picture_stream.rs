@@ -125,10 +125,13 @@ impl PictureStream {
 
     pub(crate) fn add_file(&mut self, file: PictureFile, source: HdSource, max_side: u32) {
         self.pool.max_side = max_side;
-        if self.file_index.contains_key(&file) {
+        use std::collections::hash_map::Entry;
+        // One hash probe: skip duplicates without a second contains_key lookup.
+        let index = self.files.len();
+        let Entry::Vacant(slot) = self.file_index.entry(file.clone()) else {
             return;
-        }
-        self.file_index.insert(file.clone(), self.files.len());
+        };
+        slot.insert(index);
         self.files.push(StreamFile {
             name: file.0,
             source: Arc::new(source),

@@ -667,7 +667,7 @@ fn walk_raw_csf_label_with_text(
         .map(|b| String::from_utf8_lossy(b).into_owned())
         .ok_or("name past EOF")?;
     let mut pos = name_start + name_len;
-    let mut values = Vec::new();
+    let mut values = Vec::with_capacity(pair_count as usize);
     for _ in 0..pair_count {
         let str_magic = rd(pos)?;
         let has_extra = str_magic == 0x5752_5453 || str_magic == 0x5354_5257;

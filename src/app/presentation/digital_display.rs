@@ -390,7 +390,8 @@ fn display_shape(
     } else if display.value_as_timer {
         let minute = value / 60;
         let hour = minute / 60;
-        let mut text = String::new();
+        // Timer labels stay short (H%MM%SS); reserve once to avoid realloc churn.
+        let mut text = String::with_capacity(16);
         if hour != 0 {
             text.push_str(&hour.to_string());
             text.push('%');

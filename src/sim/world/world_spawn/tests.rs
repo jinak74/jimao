@@ -1544,7 +1544,7 @@ fn techno_constructor_raw_entity_constructor_is_world_spawn_only() {
     let mut files = Vec::new();
     collect_rust_files(&root.join("src"), &mut files);
     let needle = ["GameEntity::", "new_at_frame_from_constructor_word("].concat();
-    let mut owners = Vec::new();
+    let mut owners = Vec::with_capacity(files.len());
     for path in files {
         let source = std::fs::read_to_string(&path).expect("read Rust source");
         let count = source.matches(&needle).count();

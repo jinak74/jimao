@@ -51,7 +51,7 @@ fn platform_ipv4_addresses() -> io::Result<Vec<Ipv4Addr>> {
         let start = ptr::addr_of!((*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>();
         slice::from_raw_parts(start, count)
     };
-    let mut addresses = Vec::new();
+    let mut addresses = Vec::with_capacity(rows.len());
     for row in rows {
         if row.DadState != IpDadStatePreferred {
             continue;

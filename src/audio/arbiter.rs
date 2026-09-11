@@ -1545,7 +1545,7 @@ mod tests {
             let mut arbiter = SoundArbiter::new(0);
             let mut playback = BoundaryProbe(Vec::new());
             let count = if limited { 1 } else { MAX_CHANNELS };
-            let mut old = Vec::new();
+            let mut old = Vec::with_capacity(count);
             for index in 0..count {
                 old.push(
                     arbiter

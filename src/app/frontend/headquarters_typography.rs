@@ -96,9 +96,9 @@ impl HeadquartersFont {
             }),
             source_cache: Default::default(),
         };
-        let mut families = Vec::new();
-        let mut faces = Vec::new();
-        let mut face_ids = HashMap::new();
+        let mut families = Vec::with_capacity(FACES.len());
+        let mut faces = Vec::with_capacity(FACES.len());
+        let mut face_ids = HashMap::with_capacity(FACES.len());
         for &file in FACES {
             let blob = Blob::new(Arc::new(file));
             let registered = fonts.collection.register_fonts(blob.clone(), None);

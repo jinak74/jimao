@@ -393,7 +393,7 @@ impl RmgOptions {
             .filter(|prefix| prefix.eq_ignore_ascii_case(SHARE_PREFIX))?;
         let body = &text[body.len()..];
         let (mut bits, mut held) = (0u32, 0u32);
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(body.len());
         for character in body.chars() {
             let digit = match character.to_ascii_uppercase() {
                 '-' | ' ' => continue,

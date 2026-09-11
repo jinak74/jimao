@@ -240,7 +240,7 @@ fn building_object_orders(
     let Some(cell) = sim.object_coords_cell(target) else {
         return (Vec::new(), false);
     };
-    let mut orders = Vec::new();
+    let mut orders = Vec::with_capacity(selected.len());
     let mut announce = false;
     let control = sim.control_projection();
     for &id in selected {

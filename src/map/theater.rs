@@ -581,7 +581,7 @@ impl BridgeMiddleTiles {
         let [middle_1, middle_2] = td.bridge_middles();
         let keys = [middle_1?, middle_2?];
         let max_tile = td.lookup.len() as u32;
-        let mut tile_ids = Vec::new();
+        let mut tile_ids = Vec::with_capacity(max_tile as usize);
         for set in [td.bridge_set, td.wood_bridge_set].into_iter().flatten() {
             let Some(start) = td.lookup.bounds().get(usize::from(set)).map(|b| b.start) else {
                 continue;
@@ -616,7 +616,7 @@ pub fn changed_tiles(asset_manager: &AssetManager) -> ChangedTiles {
             registered_index.entry(entry.id).or_insert(position);
         }
     }
-    let mut files = Vec::new();
+    let mut files = Vec::with_capacity(THEATER_DEFS.len());
     let mut digest: Option<crate::util::sha256::Sha256> = None;
     for (_, def) in THEATER_DEFS {
         let Some(lookup) = asset_manager
@@ -1098,7 +1098,7 @@ fn contiguous_variant_filenames(
     let Some((stem, extension)) = pristine.rsplit_once('.') else {
         return Vec::new();
     };
-    let mut siblings = Vec::new();
+    let mut siblings = Vec::with_capacity(MAX_VARIANT_SUFFIXES);
     for suffix_offset in 0..MAX_VARIANT_SUFFIXES {
         let suffix = char::from(b'a' + suffix_offset as u8);
         let candidate = format!("{stem}{suffix}.{extension}");
@@ -1500,7 +1500,7 @@ pub fn load_tile_images(
     let mut missing_file_samples: Vec<(u16, String)> = Vec::new();
     const SAMPLE_CAP: usize = 16;
 
-    let mut by_tile_id: HashMap<u16, Vec<u8>> = HashMap::new();
+    let mut by_tile_id: HashMap<u16, Vec<u8>> = HashMap::with_capacity(needed.len());
     for key in needed {
         by_tile_id
             .entry(key.tile_id)

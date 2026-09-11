@@ -8,7 +8,8 @@ pub fn sort_by<T>(items: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) 
     if items.len() < 2 {
         return;
     }
-    let mut pending = Vec::new();
+    // Quicksort stack stays within one frame per element in the worst case.
+    let mut pending = Vec::with_capacity(items.len());
     let (mut low, mut high) = (0, items.len() - 1);
     loop {
         let count = high - low + 1;

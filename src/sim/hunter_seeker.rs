@@ -75,7 +75,7 @@ pub(crate) fn acquire_hunter_seeker_target(
     };
     let prefer_players = human && directed && settings.is_none_or(|s| !s.random_only);
     let mut preferred = false;
-    let mut candidates = Vec::new();
+    let mut candidates = Vec::with_capacity(entities.len());
 
     for candidate in entities.values() {
         if if let Some(enemy) = designated_enemy {

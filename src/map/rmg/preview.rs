@@ -278,7 +278,7 @@ mod tests {
     }
 
     fn diamond(extent: u16) -> Vec<PreviewCell> {
-        let mut cells = Vec::new();
+        let mut cells = Vec::with_capacity(usize::from(extent) * usize::from(extent));
         for y in 0..extent {
             for x in 0..extent {
                 cells.push(cell(x, y, [10, 20, 30], [40, 50, 60]));

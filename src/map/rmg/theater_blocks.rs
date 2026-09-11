@@ -163,7 +163,7 @@ mod tests {
         let cell_size = 52 + DIAMOND_PIXELS + DIAMOND_PIXELS;
         let table_bytes = cells.len() * 4;
         let first = 16 + table_bytes;
-        let mut data = Vec::new();
+        let mut data = Vec::with_capacity(table_bytes);
         data.extend_from_slice(&n.to_le_bytes());
         data.extend_from_slice(&1u32.to_le_bytes());
         data.extend_from_slice(&8u32.to_le_bytes());

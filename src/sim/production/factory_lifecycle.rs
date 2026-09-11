@@ -1326,7 +1326,8 @@ pub(in crate::sim) fn recalculate_strips(
             }
         }
     }
-    let mut events = Vec::new();
+    // Each abandoned type can emit Abandon and AbandonAll.
+    let mut events = Vec::with_capacity(abandons.len().saturating_mul(2));
     let execute_tick = session.tick().saturating_add(1);
     for (_, selection, own_factory, kind_factory) in abandons {
         for event in [

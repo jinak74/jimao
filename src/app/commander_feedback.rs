@@ -460,10 +460,11 @@ impl CommanderFeedback {
             BTreeSet::new()
         };
 
-        let mut observed = Vec::new();
-        let mut scans = Vec::new();
+        let house_count = sim.houses().order().len();
+        let mut observed = Vec::with_capacity(house_count);
+        let mut scans = Vec::with_capacity(house_count);
         let mut speakers = 0usize;
-        let mut roster = Vec::new();
+        let mut roster = Vec::with_capacity(house_count);
         for (index, house_id) in sim.houses().order().iter().copied().enumerate() {
             let Some(house) = sim.houses().get(&house_id) else {
                 continue;

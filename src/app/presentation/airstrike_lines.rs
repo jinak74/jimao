@@ -208,7 +208,7 @@ pub(crate) fn composite(
     shades: &AirstrikeShades,
     view: SurfaceLineViewport,
 ) -> Vec<SurfaceDraw> {
-    let mut draws = Vec::new();
+    let mut draws = Vec::with_capacity(calls.len());
     for call in calls {
         match *call {
             TacticalLineCall::Opaque {

@@ -324,10 +324,11 @@ impl HotkeyBindings {
             return;
         }
         self.by_key.remove(&FORMATION_LINE_KEY);
-        if self.first_key(HotkeyCommand::Follow).is_none()
-            && !self.by_key.contains_key(&FOLLOW_MOVED_KEY)
-        {
-            self.by_key.insert(FOLLOW_MOVED_KEY, HotkeyCommand::Follow);
+        if self.first_key(HotkeyCommand::Follow).is_none() {
+            // 한 번의 해시로 비어 있는 칸만 채운다. contains_key+insert 이중 조회를 줄인다.
+            self.by_key
+                .entry(FOLLOW_MOVED_KEY)
+                .or_insert(HotkeyCommand::Follow);
         }
     }
 

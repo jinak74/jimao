@@ -342,7 +342,8 @@ fn split_chat_lines(units: &[u16], width: i32, measure: impl Fn(&[u16]) -> i32) 
         .unwrap_or(units.len())];
     let mut remaining = units;
     let mut count = remaining.len();
-    let mut result = Vec::new();
+    // Worst case is one unit per row; reserve that instead of growing from zero.
+    let mut result = Vec::with_capacity(remaining.len().max(1));
 
     let available = width - 18;
     while count > 0 {

@@ -517,7 +517,7 @@ fn enhanced_power(
 ) -> (i32, i32) {
     let mut factor = 1.0f32;
     let mut amount = 0i32;
-    let mut applied: std::collections::HashMap<InternedId, i32> = std::collections::HashMap::new();
+    let mut applied: std::collections::HashMap<InternedId, i32> = std::collections::HashMap::with_capacity(enhancers.len());
     for (enhancer, enhancer_type) in enhancers {
         if enhancer.owner() != plant.owner()
             || !enhancer_type.power_plant_enhancer_enhances(&target.id)

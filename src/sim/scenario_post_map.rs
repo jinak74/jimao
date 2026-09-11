@@ -906,7 +906,7 @@ mod tests {
                 .collect();
         assert_eq!(native_order, vec![(5, 4), (7, 2), (3, 7), (7, 7)]);
         let mut expected = SimRng::new(seed);
-        let mut expected_spawns = Vec::new();
+        let mut expected_spawns = Vec::with_capacity(native_order.len());
         for cell in &native_order {
             if expected.next_range_u32_inclusive(0, 1) == 0 {
                 expected_spawns.push(*cell);

@@ -216,7 +216,7 @@ const fn mark_places(mark: Mark) -> Places {
 }
 
 fn templates() -> Vec<(Family, StatusTemplate)> {
-    let mut all = Vec::new();
+    let mut all = Vec::with_capacity(UNIT_BARS.len());
     for bar in &UNIT_BARS {
         let name = match bar.class {
             HealthClass::Vehicle => "vehicle",

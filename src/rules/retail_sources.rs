@@ -494,7 +494,7 @@ pub(crate) fn shipped_nested_archive(assets: &AssetManager, name: &str) -> Optio
 
 pub fn files_changing_shipped_inis(assets: &AssetManager, names: &[&str]) -> Vec<String> {
     let shipped = ShippedInis::new(assets);
-    let mut files = Vec::new();
+    let mut files = Vec::with_capacity(names.len());
     for name in names {
         let Some(used) = shipped.used(name) else {
             continue;

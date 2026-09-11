@@ -182,7 +182,7 @@ fn apply_mapless_dirty_cells(
     cells: &[(u16, u16)],
 ) {
     let mut updates: Vec<Option<OverlayPixel>> = Vec::new();
-    let mut slots: HashMap<(u16, u16), usize> = HashMap::new();
+    let mut slots: HashMap<(u16, u16), usize> = HashMap::with_capacity(cells.len());
     for &(rx, ry) in cells {
         let Some(terrain_pixel) = layers.terrain_pixels.cell(rx, ry).copied() else {
             continue;

@@ -693,7 +693,7 @@ pub(super) fn project_pre_fill_start_assignment(
     start_assignment: &NativeStartAssignment,
 ) {
 
-    let mut table = Vec::new();
+    let mut table = Vec::with_capacity(start_assignment.start_table.len());
     for (start_idx, slot_idx) in start_assignment.start_table.iter().enumerate() {
         let Some(slot_idx) = *slot_idx else {
             continue;
@@ -755,7 +755,8 @@ pub fn normalized_launch_slots(session: &SkirmishLaunchSession) -> Vec<Normalize
     let mut slots: Vec<NormalizedSkirmishSlot> =
         Vec::with_capacity(humans.len() + session.opponents.len());
 
-    let mut members = Vec::new();
+    // Non-leader humans become team members; upper bound is the human count.
+    let mut members = Vec::with_capacity(humans.len());
     for (source, (index, human, leader)) in humans.into_iter().enumerate() {
         let controller = LaunchController {
             human_index: index,

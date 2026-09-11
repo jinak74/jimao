@@ -168,8 +168,8 @@ fn file_run(
     particles: &LookupMap<u64, DisplayParticlePlace>,
     run: &[(DisplayLayer, u64)],
 ) -> (Vec<ObjectMember>, Vec<EffectMember>) {
-    let mut objects = Vec::new();
-    let mut effects = Vec::new();
+    let mut objects = Vec::with_capacity(run.len());
+    let mut effects = Vec::with_capacity(run.len());
 
     for &(layer, id) in run {
         let object = |kind| ObjectMember { layer, id, kind };

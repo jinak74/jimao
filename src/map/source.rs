@@ -1234,7 +1234,7 @@ pub fn load_received_asset(
 }
 
 pub fn asset_map_candidates(map_name: &str) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut names = Vec::with_capacity(MAP_EXTENSIONS.len());
     names.push(map_name.to_string());
     let has_extension = Path::new(map_name).extension().is_some();
     if !has_extension {

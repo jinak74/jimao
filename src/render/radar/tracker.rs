@@ -399,7 +399,7 @@ impl RetainedRadarTracker {
         mut eligible: impl FnMut(RadarTrackerEntry) -> bool,
     ) -> Vec<RadarTrackerEntry> {
         let mut chosen = LookupSet::default();
-        let mut winners = Vec::new();
+        let mut winners = Vec::with_capacity(self.buckets.iter().map(Vec::len).sum());
         for bucket in &self.buckets {
             for &entry in bucket {
                 let coordinate = u64::from(entry.x as u32) | u64::from(entry.y as u32) << 32;

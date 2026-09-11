@@ -52,7 +52,7 @@ fn read_bounded(
     use std::io::Read;
     let mut file = file_system::regular_file(path).ok()?;
     let length = file.metadata().ok()?.len();
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(usize::MAX));
     if let Some(check) = header {
         loop {
             match check(&bytes) {

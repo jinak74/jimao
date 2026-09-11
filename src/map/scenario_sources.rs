@@ -376,7 +376,7 @@ pub fn loose_map_record(
 }
 
 fn loose_files_with_extensions(paths: Vec<PathBuf>, extensions: &[&str]) -> Vec<(PathBuf, String)> {
-    let mut files = Vec::new();
+    let mut files = Vec::with_capacity(paths.len());
 
     for path in paths {
         if !retail_enumerated_file(&path) {

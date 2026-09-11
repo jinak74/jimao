@@ -792,7 +792,7 @@ mod tests {
         let slots_size = save_codec::serialize(&image.model_slots).unwrap().len();
         let image_swap = bytes.len() - slots_size - 1;
         assert_eq!(bytes.remove(image_swap), 0);
-        let mut offsets = Vec::new();
+        let mut offsets = Vec::with_capacity(image_swap);
         let (restored, rest) = save_codec::deserialize_previous::<ObjectImageState>(
             &bytes,
             previous_layout(ALPHA_SHAPE_LISTENER).unwrap(),

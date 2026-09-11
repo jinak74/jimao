@@ -976,8 +976,12 @@ impl Simulation {
             .scripts
             .get(&definition.script_id)
             .is_some_and(|script| script.actions.iter().any(|action| action.action_id == 8));
-        let mut members = Vec::new();
-        let mut transports = Vec::new();
+        let planned = entries
+            .iter()
+            .map(|entry| entry.count.min(REINFORCEMENT_ENTRY_LIMIT) as usize)
+            .sum::<usize>();
+        let mut members = Vec::with_capacity(planned);
+        let mut transports = Vec::with_capacity(planned);
 
         for index in 0..entries.len() {
             let Some(entry) = self.team_script_vm.task_force_entry(task_force_id, index) else {

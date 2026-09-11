@@ -621,7 +621,7 @@ pub(super) mod retail_tests {
             let mut impact = None;
             let mut detonated = None;
             let mut last_location = None;
-            let mut moves = Vec::new();
+            let mut moves = Vec::with_capacity(1500);
             for frame in 0..1500 {
                 let commands = if frame == order_frame {
                     vec![CommandEnvelope::new(

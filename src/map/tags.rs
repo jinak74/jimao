@@ -43,7 +43,7 @@ pub fn parse_tags(ini: &IniFile) -> TagMap {
         return HashMap::new();
     };
 
-    let mut tags: TagMap = HashMap::new();
+    let mut tags: TagMap = HashMap::with_capacity(section.entry_count());
     for key in section.keys() {
         let Some(raw_value) = section.read_name(key, 0x80) else {
             continue;

@@ -411,7 +411,7 @@ impl Writer {
         push_u16(&mut name, 0);
         push_u16(&mut name, names.len() as u32);
         push_u16(&mut name, 6 + names.len() as u32 * 12);
-        let mut strings = Vec::new();
+        let mut strings = Vec::with_capacity(names.len());
         for (id, text) in names {
             let encoded: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
             for v in [3, 1, 0x0409, id, encoded.len() as u32, strings.len() as u32] {

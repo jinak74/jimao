@@ -1576,7 +1576,7 @@ impl RuleSet {
 
         let warhead_ids = parse_registry(ini, "Warheads");
         let mut warheads: LookupMap<String, WarheadHandle> = LookupMap::default();
-        let mut warhead_types: Vec<WarheadType> = Vec::new();
+        let mut warhead_types: Vec<WarheadType> = Vec::with_capacity(warhead_ids.len());
         for warhead_id in &warhead_ids {
             if let Some(section) = ini.section(warhead_id) {
 
@@ -1591,9 +1591,8 @@ impl RuleSet {
         }
 
         let mut projectiles: LookupMap<String, ProjectileHandle> = LookupMap::default();
-        let mut projectile_types: Vec<ProjectileType> = Vec::new();
 
-        let mut projectile_ids = Vec::new();
+        let mut projectile_ids = Vec::with_capacity(weapon_types.len());
         let mut seen_projectile_ids = LookupSet::default();
         for weapon in &weapon_types {
             if let Some(proj_id) = weapon.projectile.as_deref()
@@ -1602,6 +1601,8 @@ impl RuleSet {
                 projectile_ids.push(proj_id);
             }
         }
+        let mut projectile_types: Vec<ProjectileType> =
+            Vec::with_capacity(projectile_ids.len());
         for proj_id in projectile_ids {
             if let Some(section) = ini.section(proj_id) {
 
@@ -1977,7 +1978,9 @@ fn project_country_side_registry<'a>(
     sides: impl Iterator<Item = SideProjection<'a>>,
 ) -> ProjectedCountrySideRegistry {
     let sides = sides.collect::<Vec<_>>();
-    let side_ids: Vec<String> = sides.iter().map(|(id, _)| (*id).to_owned()).collect();
+    // side_ids mirrors sides.len(); reserve once before cloning identifiers.
+    let mut side_ids = Vec::with_capacity(sides.len());
+    side_ids.extend(sides.iter().map(|(id, _)| (*id).to_owned()));
 
     let side_extensions = sides
         .iter()
@@ -1995,8 +1998,9 @@ fn project_country_side_registry<'a>(
     let mut country_ids = Vec::new();
     let mut country_indices = LookupMap::default();
     let mut country_name_indices = LookupMap::default();
-    let mut country_sides = Vec::new();
-    let mut rules = HashMap::new();
+    let countries: Vec<_> = countries.collect();
+    let mut country_sides = Vec::with_capacity(countries.len());
+    let mut rules = HashMap::with_capacity(countries.len());
     for (id, section, color, side, parent, veteran) in countries {
         let index = CountryIdx(
             u16::try_from(country_ids.len())

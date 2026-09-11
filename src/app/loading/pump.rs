@@ -2182,7 +2182,7 @@ pub(crate) fn theater_ramp_changed_values(runtime_color_scheme_count: usize) -> 
 
     let quotient = runtime_color_scheme_count / 13;
     let mut previous = 12;
-    let mut emitted = Vec::new();
+    let mut emitted = Vec::with_capacity(runtime_color_scheme_count);
     for scheme_index in 0..runtime_color_scheme_count {
         let candidate = ((scheme_index / quotient).min(13) + 12) as u32;
         if candidate != previous {

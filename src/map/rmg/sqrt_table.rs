@@ -24,7 +24,7 @@ mod tests {
             .get(base..base + TABLE_LEN * 4)
             .expect("sqrt table runs past the end of the image");
 
-        let mut mismatches = Vec::new();
+        let mut mismatches = Vec::with_capacity(TABLE_LEN);
         for index in 0..TABLE_LEN {
             let off = index * 4;
             let retail = u32::from_le_bytes(bytes[off..off + 4].try_into().expect("four bytes"));

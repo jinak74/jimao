@@ -219,7 +219,7 @@ impl CampaignManifest {
     fn parse(path: &Path, text: &str, digest: String) -> Result<Self> {
         let sections = parse_sections(path, text.strip_prefix('\u{feff}').unwrap_or(text))?;
         let file: Arc<Path> = Arc::from(path);
-        let mut stages = Vec::new();
+        let mut stages = Vec::with_capacity(sections.len());
         let mut indices = BTreeMap::new();
         let mut title = LocalizedTitle::default();
 

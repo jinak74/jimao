@@ -550,7 +550,7 @@ mod tests {
     }
 
     fn native_fields(grid: &RmgGrid, scratch: &RmgScratch) -> Vec<[i32; 5]> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(33);
         for y in 0..33 {
             for x in 0..33 {
                 if scratch.in_diamond(x, y) {

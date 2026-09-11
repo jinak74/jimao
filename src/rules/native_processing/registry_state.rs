@@ -539,7 +539,8 @@ impl NativeRulesRegistryState {
         &mut self,
         updates: impl IntoIterator<Item = (ObjectCategory, String, i32)>,
     ) -> Result<(), RulesError> {
-        let mut resolved = Vec::new();
+        let updates: Vec<_> = updates.into_iter().collect();
+        let mut resolved = Vec::with_capacity(updates.len());
         for (category, id, value) in updates {
             let family = RulesTypeFamily::from_object_category(category);
             let index = self
@@ -572,7 +573,8 @@ impl NativeRulesRegistryState {
         upgrade_art_names: impl IntoIterator<Item = (String, u8, String)>,
         voxel_damage: impl IntoIterator<Item = (String, i32)>,
     ) -> Result<(), RulesError> {
-        let mut resolved = Vec::new();
+        let upgrade_art_names: Vec<_> = upgrade_art_names.into_iter().collect();
+        let mut resolved = Vec::with_capacity(upgrade_art_names.len());
         for (id, slot, name) in upgrade_art_names {
             let index = (slot < 3)
                 .then(|| self.exact_type_index(RulesTypeFamily::Building, &id))
@@ -582,7 +584,8 @@ impl NativeRulesRegistryState {
                 ))?;
             resolved.push((index, slot, name));
         }
-        let mut resolved_voxels = Vec::new();
+        let voxel_damage: Vec<_> = voxel_damage.into_iter().collect();
+        let mut resolved_voxels = Vec::with_capacity(voxel_damage.len());
         for (id, damage) in voxel_damage {
             let index = self
                 .exact_type_index(RulesTypeFamily::VoxelAnimation, &id)

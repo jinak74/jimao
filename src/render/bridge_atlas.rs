@@ -116,7 +116,7 @@ pub fn build_bridge_atlas(
 
     let names: HashSet<_> = overlay_names.values().collect();
     #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-    let mut rendered = Vec::new();
+    let mut rendered = Vec::with_capacity(names.len());
 
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     let mut rendered = BridgeSprites::default();

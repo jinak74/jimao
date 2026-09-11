@@ -409,7 +409,7 @@ pub fn partition_grid(rng: &mut RmgRng, n: i32, rect: &[i32; 4]) -> Vec<[i32; 4]
         indices.remove(index);
     }
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(counts.len());
     let (mut sx, mut sy) = (rect[0], rect[1]);
     for (i, &count) in counts.iter().enumerate() {
         let (mut x, mut y) = (sx, sy);

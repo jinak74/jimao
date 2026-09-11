@@ -1435,7 +1435,7 @@ CreateUnit.Owner=special
             splashed: false,
         };
         let warhead_ref = world.interner.intern("WH");
-        let mut counts = Vec::new();
+        let mut counts = Vec::with_capacity(4);
         for _ in 0..4 {
             counts.push(
                 bullet_effects(

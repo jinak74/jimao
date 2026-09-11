@@ -449,8 +449,10 @@ fn mind_control_area(
         return bridge_changed;
     };
     let band = general.dominator_capture_range.clamp(0, MAX_CAPTURE_BAND) as usize;
-    let mut captured = Vec::new();
-    for &(dx, dy) in crate::sim::combat::cell_spread::sweep(band) {
+    let cells = crate::sim::combat::cell_spread::sweep(band);
+    // At most one capture candidate seed per swept cell.
+    let mut captured = Vec::with_capacity(cells.len());
+    for &(dx, dy) in cells {
         let x = centre.0.wrapping_add(dx);
         let y = centre.1.wrapping_add(dy);
 

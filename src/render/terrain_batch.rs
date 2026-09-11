@@ -398,7 +398,7 @@ mod tests {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             seed
         };
-        let mut rects = Vec::new();
+        let mut rects = Vec::with_capacity(1024);
         for i in 0..1024 {
             let rect = [
                 next() % 700,

@@ -192,7 +192,8 @@ impl AudioIndex {
     }
 
     pub(crate) fn merge_ares(bags: impl IntoIterator<Item = Self>) -> Self {
-        let mut files = Vec::new();
+        let bags: Vec<Self> = bags.into_iter().collect();
+        let mut files = Vec::with_capacity(bags.len());
         let mut winners = std::collections::BTreeMap::new();
         for bag in bags {
             let first_file = files.len();
@@ -330,7 +331,7 @@ pub fn decode_bag_audio(entry: &AudioBagEntry, data: &[u8]) -> Option<BagAudio> 
 pub mod test_support {
 
     pub fn build_idx(entries: &[(&str, u32, u32, u32, u32)]) -> Vec<u8> {
-        let mut idx = Vec::new();
+        let mut idx = Vec::with_capacity(entries.len());
         idx.extend_from_slice(&0x41424147u32.to_le_bytes());
         idx.extend_from_slice(&2u32.to_le_bytes());
         idx.extend_from_slice(&(entries.len() as u32).to_le_bytes());

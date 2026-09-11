@@ -266,7 +266,8 @@ fn spread(actors: &[Actor], targets: &[Target], slots: u32) -> Vec<(u64, u64)> {
         return Vec::new();
     }
     let mut assigned = vec![0_u32; targets.len()];
-    let mut orders = Vec::new();
+    // At most one order per actor, capped by MAX_ORDERS.
+    let mut orders = Vec::with_capacity(actors.len().min(MAX_ORDERS));
     for actor in actors {
         let mut best: Option<usize> = None;
         for (index, target) in targets.iter().enumerate() {
@@ -303,7 +304,7 @@ fn spread_by_capacity(actors: &[Actor], targets: &[ReactorTarget]) -> Vec<(u64, 
         return Vec::new();
     }
     let mut assigned = vec![0_u32; targets.len()];
-    let mut orders = Vec::new();
+    let mut orders = Vec::with_capacity(actors.len().min(MAX_ORDERS));
     for actor in actors {
         let mut best: Option<usize> = None;
         for (index, target) in plain.iter().enumerate() {

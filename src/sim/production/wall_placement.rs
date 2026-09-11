@@ -131,7 +131,7 @@ pub(super) fn autofill_cells(
     overlay_id: u8,
     native_cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
 ) -> Vec<(u16, u16)> {
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(CARDINAL_DIRECTIONS.len());
     for direction in CARDINAL_DIRECTIONS {
         cells.extend(scan_autofill_direction(
             playfield_bounds,

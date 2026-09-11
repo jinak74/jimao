@@ -138,7 +138,7 @@ pub fn run(
 
 pub fn archives(asset_manager: &AssetManager) -> Vec<ArchiveRow> {
     let reachable: Vec<String> = asset_manager.registered_archive_names();
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(reachable.len());
     asset_manager.visit_archives(|name, archive| {
         rows.push(ArchiveRow {
             name: name.to_string(),

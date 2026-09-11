@@ -65,7 +65,7 @@ impl FormationLocks {
         if units.len() < 2 {
             return None;
         }
-        let mut members: HashMap<u32, Vec<(Slot, Cell)>> = HashMap::new();
+        let mut members: HashMap<u32, Vec<(Slot, Cell)>> = HashMap::with_capacity(units.len());
         for &(id, cell) in units {
             let slot = *self.slots.get(&id)?;
             members

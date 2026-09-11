@@ -78,7 +78,7 @@ impl PictureBatch {
             frames.push(id);
         }
         let mut batches = VecDeque::new();
-        let mut group = Vec::new();
+        let mut group = Vec::with_capacity(files.len());
         let mut total = 0u64;
         for ((file, size), (source, frames)) in files {
 

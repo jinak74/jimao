@@ -143,7 +143,7 @@ impl ResolvedTerrainGrid {
         let Some(catalog) = self.deformation_catalog.take() else {
             return Vec::new();
         };
-        let mut stamped = Vec::new();
+        let mut stamped = Vec::with_capacity(finals.len());
         for f in finals {
             let (Ok(x), Ok(y)) = (u16::try_from(f.x), u16::try_from(f.y)) else {
                 continue;

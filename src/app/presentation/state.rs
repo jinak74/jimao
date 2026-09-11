@@ -368,7 +368,7 @@ pub(crate) fn team_house_colors(
         })
         .collect();
     teamless.sort();
-    let mut teamless_colors: HashMap<&str, HouseColorIndex> = HashMap::new();
+    let mut teamless_colors: HashMap<&str, HouseColorIndex> = HashMap::with_capacity(teamless.len());
     for owner in teamless {
         if let Some(color) = palette.teamless_color(owner, &taken) {
             taken.push(color);

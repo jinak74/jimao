@@ -1438,7 +1438,8 @@ fn draw_pooled_ui_passthrough<'a>(
 }
 
 fn cell_body_runs(draws: &[CellBodyDraw]) -> Vec<(u32, u32, CellBodyDraw)> {
-    let mut runs = Vec::new();
+    // Worst case every draw is its own run; reserve that ceiling once.
+    let mut runs = Vec::with_capacity(draws.len());
     let mut start = 0;
     while start < draws.len() {
         let draw = draws[start];

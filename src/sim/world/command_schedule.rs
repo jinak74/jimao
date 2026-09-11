@@ -201,8 +201,9 @@ impl Simulation {
     }
 
     fn route_jol_local_orders(&mut self, commands: impl IntoIterator<Item = CommandEnvelope>) -> bool {
-        let mut local_view = Vec::new();
-        let mut outbound = Vec::new();
+        let commands: Vec<_> = commands.into_iter().collect();
+        let mut local_view = Vec::with_capacity(commands.len());
+        let mut outbound = Vec::with_capacity(commands.len());
         for mut envelope in commands {
             if let Command::SynchronizedRecord { record } = &envelope.payload {
                 let Some(decoded) = self.decode_native_command_record(record, envelope.execute_tick) else {
@@ -248,9 +249,10 @@ pub fn issue_local_commands(
         return false;
     }
     let network = session.execution_topology().is_lockstep();
-    let mut prepared = Vec::new();
+    let mut commands = commands.into_iter();
+    let mut prepared = Vec::with_capacity(commands.size_hint().0);
     let mut valid = true;
-    for command in commands {
+    for command in commands.by_ref() {
         valid &= prepare_local_command(entities, session, houses, command, &mut prepared);
     }
     let native = prepared

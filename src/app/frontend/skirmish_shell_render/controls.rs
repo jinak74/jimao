@@ -32,7 +32,7 @@ pub(super) fn frame_segments(
     let light = [0xc5, 0xbe, 0xa7];
     let dark = [0x80, 0x7a, 0x68];
     let mixed = [0xa2, 0x9c, 0x87];
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(2);
     for ring in 0..2 {
         let l = rect.x + ring;
         let t = rect.y + ring;

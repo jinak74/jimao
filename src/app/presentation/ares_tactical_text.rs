@@ -102,7 +102,8 @@ pub(crate) fn build_instances(
         persistence,
     );
     let mut fills = Vec::with_capacity(lines.len());
-    let mut texts = Vec::new();
+    // Text instances grow per line; reserve one slot per line as the baseline.
+    let mut texts = Vec::with_capacity(lines.len());
     for line in &lines {
         let [x, y, w, h] = line.fill;
         fills.push(SpriteInstance {

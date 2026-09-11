@@ -417,7 +417,7 @@ impl TeamAiIniRegistry {
                 continue;
             };
 
-            let mut actions = Vec::new();
+            let mut actions = Vec::with_capacity(SCRIPT_ACTION_CAPACITY);
             for key in 0..SCRIPT_ACTION_CAPACITY {
                 let name = key.to_string();
                 let Some(value) = section.read_name(&name, 0x80) else {
@@ -471,7 +471,7 @@ impl TeamAiIniRegistry {
                 continue;
             };
 
-            let mut entries = Vec::new();
+            let mut entries = Vec::with_capacity(TASK_FORCE_CAPACITY);
             for key in 0..TASK_FORCE_CAPACITY {
                 let Some(value) = section.read_name(&key.to_string(), 0x80) else {
                     continue;

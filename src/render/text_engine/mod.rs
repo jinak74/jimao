@@ -562,7 +562,9 @@ fn intern_coords(table: &mut Vec<Vec<i16>>, coords: impl Iterator<Item = i16>) -
 }
 
 fn paragraphs(text: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
+    // One span per line break, plus the final trailing span.
+    let breaks = text.bytes().filter(|&b| b == b'\n' || b == b'\r').count();
+    let mut out = Vec::with_capacity(breaks + 1);
     let bytes = text.as_bytes();
     let (mut start, mut at) = (0, 0);
     while at < bytes.len() {

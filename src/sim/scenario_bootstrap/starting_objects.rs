@@ -666,7 +666,8 @@ fn ares_starting_unit_budget(
         return (unit_count as u32).wrapping_mul(cost as u32) as i32;
     }
     let mut owners = 0u32;
-    let mut types = Vec::new();
+    let countries: Vec<_> = countries.into_iter().collect();
+    let mut types = Vec::with_capacity(countries.len());
     for country in countries {
         let Some(name) = rules.country_name(country) else {
             continue;

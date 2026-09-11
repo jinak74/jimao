@@ -370,7 +370,7 @@ fn draw_blocks(
     [width, height]: [u32; 2],
     vpl_rows: u32,
 ) -> Vec<[u8; DRAW_SIZE]> {
-    let mut blocks = Vec::new();
+    let mut blocks = Vec::with_capacity(pages.len());
     for page in pages {
         for &([x, y], image) in &page.images {
             let target = [x, y, width, height];
@@ -703,7 +703,7 @@ impl Raster {
         queue: &wgpu::Queue,
         pages: &[PagePass<'_>],
     ) -> Vec<(usize, std::ops::Range<u64>)> {
-        let mut ranges = Vec::new();
+        let mut ranges = Vec::with_capacity(pages.len());
         let mut buffer = 0;
         let max_words = device.limits().max_buffer_size / 4;
         for page in pages {

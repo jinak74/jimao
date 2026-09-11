@@ -749,7 +749,7 @@ pub(crate) fn build_software_cursor(
 ) -> Option<SoftwareCursor> {
     let art = load_mouse_shape(asset_manager, sizes)?;
 
-    let mut sequences: HashMap<CursorId, SoftwareCursorSequence> = HashMap::new();
+    let mut sequences: HashMap<CursorId, SoftwareCursorSequence> = HashMap::with_capacity(CURSOR_DEFS.len());
     for &(id, start, count, interval_ms, hotspot) in CURSOR_DEFS {
         if let Some(seq) =
             build_cursor_sequence(gpu, batch, &art, start, count, interval_ms, hotspot)
@@ -785,7 +785,7 @@ fn build_cursor_sequence(
     interval_ms: u64,
     hotspot: CursorHotspot,
 ) -> Option<SoftwareCursorSequence> {
-    let mut frames = Vec::new();
+    let mut frames = Vec::with_capacity(count);
     for frame_idx in start..start + count {
         if let Some(frame) = build_cursor_frame(gpu, batch, art, frame_idx) {
             frames.push(frame);

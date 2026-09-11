@@ -224,7 +224,9 @@ impl OverlayTypeRegistry {
         processed: &crate::rules::native_processing::ProcessedRulesLayers,
     ) -> Self {
         let states = processed.overlay_type_states().collect::<Vec<_>>();
-        let names = states.iter().map(|state| state.0.to_owned()).collect();
+        // Names grow to states.len(); reserve avoids geometric realloc while projecting.
+        let mut names = Vec::with_capacity(states.len());
+        names.extend(states.iter().map(|state| state.0.to_owned()));
         let mut registry =
             Self::from_projected_ini(processed.ini(), processed.terrain_rules(), names);
         for (flags, (_, damage_levels, explodes, cell_anim, image, crush_sound)) in

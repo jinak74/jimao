@@ -92,9 +92,9 @@ impl ChronoScreenState {
 impl crate::sim::scenario_session::ScenarioSession {
 
     pub(crate) fn process_chrono_screen_effect(&mut self) -> Vec<TriggerEffect> {
-        let mut effects = Vec::new();
         let was_locked = self.input_locked();
         let commands = self.step_chrono_screen_state();
+        let mut effects = Vec::with_capacity(commands.len());
         for command in commands {
             match command {
                 ChronoScreenCommand::Pause => effects.extend(Vec::from(self.pause_scenario(0))),

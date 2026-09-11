@@ -232,7 +232,7 @@ impl Foundation {
                 .position(|&p| p == (0x7fff, 0x7fff))
                 .unwrap_or(cells.len()),
         );
-        let mut outline = Vec::new();
+        let mut outline = Vec::with_capacity(outline_len as usize);
         for i in 0..outline_len {
             let key = format!("FoundationOutline.{i}");
             let pair = art

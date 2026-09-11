@@ -577,7 +577,7 @@ impl Simulation {
         use crate::sim::tiberium::{NewTiberiumAdmission, TiberiumPlacementObjectContext};
 
         let registry = rules.overlay_registry();
-        let mut placed = Vec::new();
+        let mut placed = Vec::with_capacity(cells.len());
         for &requested in cells {
 
             let admitted = {

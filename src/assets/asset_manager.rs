@@ -149,14 +149,19 @@ impl PinnedNames {
         archives: impl IntoIterator<Item = (String, Cow<'a, MixArchive>)>,
     ) -> Self {
         let names: HashSet<i32> = names.into_iter().map(mix_hash).collect();
-        let mut kept = Vec::new();
-        let mut found = HashMap::new();
+        let archives: Vec<_> = archives.into_iter().collect();
+        let mut kept = Vec::with_capacity(archives.len());
+        let mut found = HashMap::with_capacity(archives.len());
         for (name, archive) in archives {
             let position = kept.len();
             let mut first = false;
+            use std::collections::hash_map::Entry;
             for &id in &names {
-                if !found.contains_key(&id) && archive.contains_id(id) {
-                    found.insert(id, position);
+                // Vacant entry probes once; skip archives that already resolved the id.
+                if let Entry::Vacant(slot) = found.entry(id)
+                    && archive.contains_id(id)
+                {
+                    slot.insert(position);
                     first = true;
                 }
             }
@@ -2122,7 +2127,7 @@ impl AssetManager {
     }
 
     fn catalog_named_nested_archives(&mut self) {
-        let mut discovered = Vec::new();
+        let mut discovered = Vec::with_capacity(KNOWN_NESTED_MIX_NAMES.len());
 
         for parent in &self.archives {
             for &nested_name in KNOWN_NESTED_MIX_NAMES {

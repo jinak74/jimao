@@ -321,7 +321,7 @@ fn landing_cell_claims(
 
     let mut reserved: Vec<usize> = Vec::new();
     let mut reserved_dummy = false;
-    let mut reserved_cells = Vec::new();
+    let mut reserved_cells = Vec::with_capacity(entities.len());
     for other in entities.values() {
         if carried == Some(other.stable_id())
             || own == Some(other.stable_id())

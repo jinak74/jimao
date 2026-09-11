@@ -1304,7 +1304,7 @@ impl ArtRegistry {
 
             let damage_fire_offsets: Vec<DamageFireOffset> = {
                 const UNSET: [i32; 2] = [0xFFFF, 0xFFFF];
-                let mut offsets = Vec::new();
+                let mut offsets = Vec::with_capacity(8);
                 for i in 0..8 {
                     let [x, y] = section.read_minmax(&format!("DamageFireOffset{i}"), UNSET);
                     if [x, y] == UNSET {

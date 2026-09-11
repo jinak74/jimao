@@ -1147,7 +1147,7 @@ mod tests {
                 .set_projectile_water_set_base(input["water_base"].as_i64().unwrap_or(314) as i32);
             let defaults = serde_json::json!([{"coord":[10,10]},{"coord":[11,10]}]);
             let cells = input.get("cells").unwrap_or(&defaults).as_array().unwrap();
-            let mut allocated = Vec::new();
+            let mut allocated = Vec::with_capacity(cells.len());
             for cell in cells {
                 let x = cell["coord"][0].as_u64().unwrap() as u16;
                 let y = cell["coord"][1].as_u64().unwrap() as u16;

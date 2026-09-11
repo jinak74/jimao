@@ -508,7 +508,8 @@ impl MultiplayerShellRuntime {
         };
         let mut vacancies =
             [NetworkVacancy::Open; crate::skirmish_launch::NETWORK_PLAYER_SLOT_COUNT];
-        let mut opponents = Vec::new();
+        // Opponents are a subset of persisted slots; reserve that upper bound.
+        let mut opponents = Vec::with_capacity(snapshot.slots.len());
         for (index, persisted) in snapshot.slots.iter().enumerate() {
             let row = (index + 1) as u8;
 

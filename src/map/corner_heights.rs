@@ -260,7 +260,8 @@ impl CornerGrid {
         domain: impl IntoIterator<Item = (i32, i32)>,
         tiles: FinalTiles,
     ) -> Vec<FinalCell> {
-        let mut finals = Vec::new();
+        let domain: Vec<_> = domain.into_iter().collect();
+        let mut finals = Vec::with_capacity(domain.len());
         for (mx, my) in domain {
             let corners = self.cell_corners(mx, my);
             if !corners.iter().any(|&c| self.corners[c].visited) {

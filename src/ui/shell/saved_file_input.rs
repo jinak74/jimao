@@ -73,7 +73,7 @@ fn take_events<I: Clone + PartialEq>(
 ) -> Vec<BrowserInputResult<I>> {
     let events = browser.ui.drain_events();
     let events = page::page_events(browser.ui.gui(), events);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(events.len());
     for event in events {
         let result = match event {
             PageEvent::Cue(cue) => Some(BrowserInputResult::Cue(cue)),

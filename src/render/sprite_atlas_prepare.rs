@@ -740,7 +740,7 @@ pub(crate) fn prepare_sprite_atlas(
         insert_anim_remap_frame_keys(&mut needed, &registered_effects, &atlas.covered_anim_remaps);
     }
 
-    let mut contextual = Vec::new();
+    let mut contextual = Vec::with_capacity(needed.len());
     for key in &needed {
         if key.palette_context == ShpPaletteContext::GlobalAnim
             && effects.type_ids.contains(key.type_id.as_str())
@@ -992,7 +992,7 @@ pub(crate) fn prepare_sprite_atlas(
                 pictures.frame(source, frame.frame, house)
             });
 
-            let mut hd_files = HashSet::new();
+            let mut hd_files = HashSet::with_capacity(new_frames.len());
             for (frame, source) in &new_frames {
                 let file = (frame.file.clone(), frame.size);
                 if hd_files.insert(file.clone())

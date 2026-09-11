@@ -83,7 +83,7 @@ pub(crate) fn make(
             }
         })
         .unwrap_or_else(|| Err(io::Error::other("every New Mod name is taken")))?;
-    let mut copied = Vec::new();
+    let mut copied = Vec::with_capacity(COPIED.len());
     let filled = (|| {
         for file in COPIED {
             match original(file) {

@@ -647,9 +647,10 @@ fn parse_iso_map_blocks<B: AsRef<[u8]>>(
     blocks: impl IntoIterator<Item = Result<B, LzoError>>,
     grid: crate::map::cell_index::CellGrid,
 ) -> Result<ParsedIsoMapPack, MapError> {
-    let mut cells = Vec::new();
-    let mut lookups = Vec::new();
-    let mut pending = Vec::new();
+    let blocks: Vec<_> = blocks.into_iter().collect();
+    let mut cells = Vec::with_capacity(blocks.len());
+    let mut lookups = Vec::with_capacity(blocks.len());
+    let mut pending = Vec::with_capacity(blocks.len());
     for block in blocks {
         pending.extend_from_slice(block?.as_ref());
         let mut remaining = pending.as_slice();

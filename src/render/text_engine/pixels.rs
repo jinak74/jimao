@@ -122,7 +122,7 @@ fn inside(segments: &[[f32; 4]], at: f32, row: bool) -> Vec<[f32; 2]> {
         })
         .collect();
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut stretches = Vec::new();
+    let mut stretches = Vec::with_capacity(crossings.len());
     let (mut winding, mut start) = (0, 0.0);
     for (b, direction) in crossings {
         if winding == 0 {

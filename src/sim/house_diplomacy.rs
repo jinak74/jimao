@@ -550,7 +550,7 @@ impl Simulation {
             return;
         }
         for list in &lists {
-            let mut group = Vec::new();
+            let mut group = Vec::with_capacity(list.len());
             for name in list {
                 for owner in self.houses.order() {
                     let house = &self.houses[owner];

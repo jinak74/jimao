@@ -177,7 +177,7 @@ mod tests {
     }
 
     fn run_frames(sim: &mut Simulation, rules: &RuleSet, frames: u32) -> Vec<(u32, &'static str)> {
-        let mut lines = Vec::new();
+        let mut lines = Vec::with_capacity(frames as usize);
         for _ in 0..frames {
             crate::sim::power_system::tick_power_states(
                 &mut sim.power_states,

@@ -377,7 +377,7 @@ impl Simulation {
         if actions.is_empty() {
             return None;
         }
-        let mut effects = Vec::new();
+        let mut effects = Vec::with_capacity(actions.len());
         for action in &actions {
             if !self.apply_live_trigger_action(
                 action,

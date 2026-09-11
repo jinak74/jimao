@@ -440,7 +440,7 @@ mod tests {
 
     fn drawing(area: WorldRect, factor: u32) -> Picture {
         let (width, height) = (area.w / factor, area.h / factor);
-        let mut rgb = Vec::new();
+        let mut rgb = Vec::with_capacity((width as usize).saturating_mul(height as usize).saturating_mul(3));
         for row in 0..height {
             for column in 0..width {
                 let x = f64::from(area.x) + (f64::from(column) + 0.5) * f64::from(factor);

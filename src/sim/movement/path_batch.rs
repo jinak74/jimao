@@ -631,7 +631,7 @@ impl Simulation {
         });
         let waiting = pending.len();
         let mut repath_turns: [Vec<(u64, WaitingRequest)>; 2] = Default::default();
-        let mut others = Vec::new();
+        let mut others = Vec::with_capacity(waiting);
         for entry in pending.drain(..) {
             match entry.1.repath_turn() {
                 Some(turn) => repath_turns[turn].push(entry),

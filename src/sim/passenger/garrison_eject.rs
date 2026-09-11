@@ -47,10 +47,15 @@ fn push_nonnegative_cell(cells: &mut Vec<(u16, u16)>, x: i32, y: i32) {
 }
 
 fn garrison_sellbuilding_exit_cells(rx: u16, ry: u16, width: u16, height: u16) -> Vec<(u16, u16)> {
-    let mut cells = Vec::new();
     if width == 0 || height == 0 {
-        return cells;
+        return Vec::new();
     }
+    // Perimeter walk visits about two widths and two heights of cells.
+    let mut cells = Vec::with_capacity(
+        (usize::from(width).saturating_add(1))
+            .saturating_mul(2)
+            .saturating_add((usize::from(height).saturating_add(1)).saturating_mul(2)),
+    );
 
     let ox = i32::from(rx);
     let oy = i32::from(ry);

@@ -1169,7 +1169,7 @@ mod tests {
             file
         };
 
-        let mut ima = Vec::new();
+        let mut ima = Vec::with_capacity(3);
         for block in 0..3u8 {
             ima.extend([0x00, 0x10 * (block + 1), 10, 0, 0x00, 0xF0, 20, 0]);
             ima.extend((0..16u8).map(|i| block.wrapping_mul(37).wrapping_add(i * 11)));

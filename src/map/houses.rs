@@ -177,7 +177,7 @@ pub fn parse_house_roster(
         }
     };
 
-    let mut houses = Vec::new();
+    let mut houses = Vec::with_capacity(houses_section.entry_count());
 
     for key in houses_section.keys() {
         let Some(house_name) = houses_section.read_name(key, 0x14) else {

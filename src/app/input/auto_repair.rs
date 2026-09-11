@@ -22,7 +22,7 @@ impl AutoRepairState {
 
     pub(crate) fn orders(&mut self, wanting: &[u64], now: u64, until: u64) -> Vec<u64> {
         self.sent.retain(|&(_, last)| now < last);
-        let mut orders = Vec::new();
+        let mut orders = Vec::with_capacity(wanting.len());
         for &building in wanting {
             if orders.len() == MAX_ORDERS {
                 break;

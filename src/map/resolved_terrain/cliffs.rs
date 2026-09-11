@@ -236,7 +236,7 @@ impl ResolvedTerrainGrid {
             DestroyableCliffFamily::A => [(0, origin), (1, (origin.0.wrapping_add(3), origin.1))],
             DestroyableCliffFamily::B => [(3, origin), (2, (origin.0, origin.1.wrapping_add(3)))],
         };
-        let mut changed_cells = Vec::new();
+        let mut changed_cells = Vec::with_capacity(stamps.len());
         for (template_index, anchor) in stamps {
             let template = &catalog.replacements[template_index];
             for y in 0..template.height {

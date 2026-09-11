@@ -1370,7 +1370,7 @@ mod tests {
             1
         );
         let nodes = changed.voxel_model_plan.node_count();
-        let mut node_counts = Vec::new();
+        let mut node_counts = Vec::with_capacity(4);
         for _ in 0..4 {
             let repeated = read("[SOURCE]\nImage=ALT\n");
             node_counts.push(repeated.voxel_model_plan.node_count());

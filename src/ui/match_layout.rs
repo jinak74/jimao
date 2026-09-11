@@ -1399,7 +1399,7 @@ const STOCK_KEYS: [&str; 12] = [
 
 fn read_colors(files: &[&IniFile], reader: &mut Reader) -> Vec<(String, Option<usize>, String)> {
     const SIDES: [&str; 3] = ["Allied", "Soviet", "Yuri"];
-    let mut colors = Vec::new();
+    let mut colors = Vec::with_capacity(files.len());
     for (layer, ini) in files.iter().enumerate() {
         let Some(section) = find_section(ini, "Colors") else {
             continue;

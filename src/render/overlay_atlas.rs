@@ -761,7 +761,7 @@ pub(crate) fn build_overlay_atlas_on_device(
     let mut rubble_pictures =
         crate::render::picture_atlas::rubble_pictures(rubble_arts, asset_manager).into_iter();
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-    let mut shadow_keys = HashSet::new();
+    let mut shadow_keys = HashSet::with_capacity(rubble_arts.len());
     for art in rubble_arts {
         let picture = rubble_pictures.next().flatten();
 
@@ -951,7 +951,7 @@ fn render_terrain_sprites(
     } else {
         0..2
     };
-    let mut sprites = Vec::new();
+    let mut sprites = Vec::with_capacity(frames.len());
     for frame in frames {
 
         let stage = frame as i32;
@@ -1045,7 +1045,7 @@ fn render_terrain_picture(
         0..2
     };
     let name = &terrain_type.name;
-    let mut sprites = Vec::new();
+    let mut sprites = Vec::with_capacity(stages.len());
     for frame in stages {
         let stage = frame as i32;
         sprites.extend(render_picture_frame(

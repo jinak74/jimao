@@ -1049,7 +1049,7 @@ pub(super) fn ares_tech_capture_messages(
 ) -> Vec<crate::app::input::messages::HudMessage> {
     use crate::app::input::messages::HudMessage;
     let local = local_owner_name.and_then(|name| sim.interner().get(name));
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(events.len());
     for event in events {
         if let SimSoundEvent::BuildingCaptured {
             old_owner,

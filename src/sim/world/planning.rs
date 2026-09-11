@@ -1920,7 +1920,7 @@ pub fn planning_connect_actors(
     planning: &crate::sim::world::planning::PlanningState,
     selected: &[u64],
 ) -> Vec<u64> {
-    let mut actors = Vec::new();
+    let mut actors = Vec::with_capacity(selected.len());
     let mut seen = BTreeSet::new();
     for &actor in selected {
         if let Some(node) = planning_tail_node(planning, actor) {

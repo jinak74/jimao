@@ -259,7 +259,7 @@ pub(crate) fn dilate_chained(
 ) -> bool {
     let mut frontier = border_cells_of(ctx.scratch, region);
     for _ in 0..rings {
-        let mut claimed = Vec::new();
+        let mut claimed = Vec::with_capacity(frontier.len());
         for &(x, y) in &frontier {
             for dir in 0..8usize {
                 let (nx, ny) = RmgGrid::step(x, y, dir);

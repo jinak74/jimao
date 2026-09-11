@@ -33,7 +33,7 @@ impl ReleaseNotes {
     pub(crate) fn new(font: &BitFont, notes: &[String]) -> Self {
         let indent = font.text_width(BULLET);
         let width = wrap_width().saturating_sub(indent);
-        let mut rows = Vec::new();
+        let mut rows = Vec::with_capacity(notes.len());
         for note in notes {
 
             let note = note.replace('\u{2192}', "->");

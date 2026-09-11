@@ -231,7 +231,7 @@ impl Simulation {
         else {
             return;
         };
-        let mut cells = Vec::new();
+        let mut cells = Vec::with_capacity(buildings.len());
         for id in buildings {
             if ares_is_firewall(&self.substrate.entities, &self.interner, id, rules) {
                 self.ares_update_firewall(id, true, rules, registry, effects);
@@ -1325,7 +1325,7 @@ pub(crate) fn ares_firestorm_placement_shadow(
     query: &crate::map::resolved_terrain::NativeCellQuery<'_>,
 ) -> Vec<(u16, u16)> {
     let range = object.guard_range.map_or(0, |range| range.to_num::<i32>());
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(STRAIGHT_DIRECTIONS.len());
     for direction in STRAIGHT_DIRECTIONS {
         let (dx, dy) = crate::util::direction::DIRECTION_DELTAS[direction];
         let mut count = 0;

@@ -191,7 +191,7 @@ impl CardUi {
 
     fn build(&mut self, buttons: &[(Action, RectPx)]) -> Option<DialogId> {
         let root = self.gui.create(NodeKind::Dialog, None).ok()?;
-        let mut nodes = Vec::new();
+        let mut nodes = Vec::with_capacity(buttons.len());
         for (_, rect) in buttons {
             let node = self.gui.create(NodeKind::Button, Some(root)).ok()?;
             let _ = self.gui.set(node, Prop::Rect, Value::Rect(*rect));

@@ -23,7 +23,7 @@ fn playfield_retail_high_bridge_walks_make_native_records_monotone() {
 fn make_bridge_terrain() -> ResolvedTerrainGrid {
     const BRIDGE_SET_START: u16 = 100;
     const EAST_WALK_SLOT: i32 = 6;
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(5);
     for rx in 0..5u16 {
         let on_bridge = (1..=3).contains(&rx);
         let is_record_tile = rx == 0 || rx == 3;

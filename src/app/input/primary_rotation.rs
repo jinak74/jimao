@@ -179,7 +179,7 @@ impl PrimaryRotationState {
             return None;
         }
         let mut rotating = 0;
-        let mut turns = Vec::new();
+        let mut turns = Vec::with_capacity(kinds.len());
         for (kind, members) in kinds {
             let at = self.groups.iter().position(|group| group.kind == kind);
             let old = at.map(|at| self.groups.remove(at));

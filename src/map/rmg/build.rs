@@ -287,7 +287,7 @@ fn fair_candidates(
             maps
         });
     }
-    let mut maps = Vec::new();
+    let mut maps = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let run = generate_once(candidate, settings, resolved, blocks, objects, observe);
         let fair = run.map().fairness.unwrap_or_default().is_fair();

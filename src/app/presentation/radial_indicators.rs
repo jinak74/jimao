@@ -69,7 +69,7 @@ pub(crate) fn build(
     };
     #[cfg(not(feature = "phobos"))]
     let _ = show_power_plant_enhancer_range;
-    let mut draws = Vec::new();
+    let mut draws = Vec::with_capacity(selected.len());
 
     for &id in selected {
         let Some(entity) = frame.object(id) else {

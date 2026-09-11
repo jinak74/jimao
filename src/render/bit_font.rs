@@ -389,9 +389,9 @@ impl BitFont {
 
         let (line, offsets) = single_line(text);
 
-        let mut unit_at = Vec::new();
-        if per_unit {
-            unit_at.resize(text.len() + 1, 0u32);
+        // Allocate the exact map once; avoid Vec::new()+resize growth traffic.
+        let mut unit_at = if per_unit {
+            let mut unit_at = vec![0u32; text.len() + 1];
             let mut unit = 0u32;
             for (at, c) in text.char_indices() {
                 for slot in &mut unit_at[at..at + c.len_utf8()] {
@@ -399,7 +399,10 @@ impl BitFont {
                 }
                 unit += c.len_utf16() as u32;
             }
-        }
+            unit_at
+        } else {
+            Vec::new()
+        };
         let shaped = self.shape(&line, 0);
         let mut engine = self.engine.borrow_mut();
         for shaped_line in &shaped.lines {
@@ -974,7 +977,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn make_test_font(glyph_widths: &[(u16, u32)], space_width: u32) -> BitFont {
-        let mut glyphs = HashMap::new();
+        let mut glyphs = HashMap::with_capacity(glyph_widths.len());
         for (cp, w) in glyph_widths {
             glyphs.insert(
                 *cp,

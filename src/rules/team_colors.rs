@@ -237,7 +237,7 @@ mod tests {
         assert!(!entries.is_empty(), "retail rules list warm colours");
         assert!(entries.len() <= MAX_TEAM_COLORS);
 
-        let mut seen = Vec::new();
+        let mut seen = Vec::with_capacity(entries.len());
         for (slot, &entry) in entries.iter().enumerate() {
             assert!(!seen.contains(&entry), "slot {slot} repeats an entry");
             seen.push(entry);

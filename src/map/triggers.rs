@@ -66,7 +66,7 @@ pub fn parse_triggers(ini: &IniFile) -> TriggerMap {
         return HashMap::new();
     };
 
-    let mut triggers: TriggerMap = HashMap::new();
+    let mut triggers: TriggerMap = HashMap::with_capacity(section.entry_count());
     for key in section.keys() {
 
         let value = section.read_string(key, "", 512);

@@ -152,7 +152,7 @@ impl FileList {
         if lines.next().map(|(_, line)| line.trim_end()) != Some(HEADER) {
             return Err(format!("the first line is not {HEADER:?}"));
         }
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(lines.size_hint().0);
         for (index, line) in lines {
             if entries.len() == FILES_LIMIT {
                 return Err("it names too many files".into());

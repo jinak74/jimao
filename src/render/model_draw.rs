@@ -754,7 +754,7 @@ fn page_draws(
     (light, vpl_curve): (Vec3, &[f32; 32]),
     blocks: &mut Vec<u8>,
 ) -> Vec<PageDraw> {
-    let mut draws = Vec::new();
+    let mut draws = Vec::with_capacity(placed.len());
     for placed in placed {
         let key = Arc::as_ptr(&placed.model) as usize;
         let Some(model) = models.get(&key) else {
@@ -1656,7 +1656,7 @@ mod tests {
     #[test]
     fn mip_levels_average_the_level_above() {
 
-        let mut rgba = Vec::new();
+        let mut rgba = Vec::with_capacity(2);
         for _ in 0..2 {
             for x in 0..4 {
                 rgba.extend_from_slice(&if x < 2 {

@@ -1261,9 +1261,9 @@ pub(crate) fn zone_click(match_state: &mut MatchState) -> bool {
         };
         let now = sim.session().tick();
         let control = sim.control_projection();
-        let mut assignments = Vec::new();
-        let mut factories = Vec::new();
-        let mut supports = Vec::new();
+        let mut assignments = Vec::with_capacity(candidates.len());
+        let mut factories = Vec::with_capacity(candidates.len());
+        let mut supports = Vec::with_capacity(candidates.len());
         for candidate in &candidates {
             match mode {
                 ArmedMode::Guard => {
@@ -1375,8 +1375,8 @@ pub(crate) fn stop_selected(input: &mut MatchInputState, selected: &[u64]) {
 }
 
 pub(crate) fn cancel_for_commands(input: &mut MatchInputState, commands: &[CommandEnvelope]) {
-    let mut full_cancel = Vec::new();
-    let mut factory_only = Vec::new();
+    let mut full_cancel = Vec::with_capacity(commands.len());
+    let mut factory_only = Vec::with_capacity(commands.len());
     for env in commands {
         match &env.payload {
             Command::Move { entity_id, .. }
@@ -1584,7 +1584,7 @@ pub(crate) fn marks(match_state: &MatchState) -> Vec<GuardZoneRing> {
         }
     };
 
-    let mut rings = Vec::new();
+    let mut rings = Vec::with_capacity(shown.len());
     for (center, kind) in shown {
         rings.push(ring(center, kind, false));
     }

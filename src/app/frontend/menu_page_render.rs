@@ -583,7 +583,7 @@ pub(crate) fn encode_family_page(
             texture: &chrome.texture,
             instances: shell_parent_background_instances(chrome, screen.w, screen.h, placed),
         });
-        let mut backings = Vec::new();
+        let mut backings = Vec::with_capacity(list_boxes.len());
         for (window, bar) in list_boxes {
             let size = (screen.w, screen.h);
             push_family_list_backing(&mut backings, chrome, size, scale, window, bar);

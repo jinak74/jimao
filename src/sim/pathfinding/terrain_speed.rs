@@ -218,7 +218,7 @@ mod tests {
         const FLAT: (u16, u16) = (5, 4);
         const SIZE: u16 = 8;
 
-        let mut cells = Vec::new();
+        let mut cells = Vec::with_capacity(usize::from(SIZE) * usize::from(SIZE));
         for ry in 0..SIZE {
             for rx in 0..SIZE {
                 let mut cell = test_flat_cell(rx, ry);

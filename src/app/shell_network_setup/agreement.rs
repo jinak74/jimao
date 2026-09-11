@@ -88,7 +88,8 @@ pub(crate) fn match_picture_files(
 }
 
 fn start_files(changed: &[String], read: impl IntoIterator<Item = String>) -> Option<Vec<String>> {
-    let mut files = Vec::new();
+    let read: Vec<_> = read.into_iter().collect();
+    let mut files = Vec::with_capacity(read.len());
     for file in read {
         if !files.contains(&file) {
             files.push(file);

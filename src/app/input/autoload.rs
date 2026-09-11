@@ -82,8 +82,8 @@ pub(crate) fn assign(
         return Vec::new();
     }
 
-    let mut group_of: Vec<(u32, usize)> = Vec::new();
-    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_of: Vec<(u32, usize)> = Vec::with_capacity(passengers.len());
+    let mut groups: Vec<Vec<usize>> = Vec::with_capacity(passengers.len());
     for (index, passenger) in passengers.iter().enumerate() {
         let slot = group_of.iter().find(|(key, _)| *key == passenger.type_key);
         match slot {
@@ -114,7 +114,8 @@ pub(crate) fn assign(
     let mut assigned_by_group = vec![vec![0_usize; transports.len()]; group_count];
     let mut used_as_transport: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut used_as_passenger: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    let mut orders: Vec<(u64, u64)> = Vec::new();
+    let mut orders: Vec<(u64, u64)> =
+        Vec::with_capacity(passengers.len().min(MAX_ORDERS));
 
     while alive.iter().any(|&group_alive| group_alive) && orders.len() < MAX_ORDERS {
         for group in 0..group_count {
@@ -195,8 +196,8 @@ fn collect_facts(
     selected: &[u64],
 ) -> (Vec<PassengerFact>, Vec<TransportFact>) {
     let control = sim.control_projection();
-    let mut passengers = Vec::new();
-    let mut transports = Vec::new();
+    let mut passengers = Vec::with_capacity(selected.len());
+    let mut transports = Vec::with_capacity(selected.len());
     for &id in selected {
         let Some(entity) = sim.entities().get(id) else {
             continue;

@@ -148,7 +148,7 @@ fn candidates(cancelled: &AtomicBool) -> Vec<PathBuf> {
             found.push(folder.join("EA Games/Command and Conquer Red Alert II"));
         }
     }
-    let mut seen_roots = HashSet::new();
+    let mut seen_roots = HashSet::with_capacity(steam_roots.len());
     for root in steam_roots {
         if cancelled.load(Ordering::Relaxed) {
             break;
@@ -197,7 +197,7 @@ fn library_path(line: &str) -> Option<PathBuf> {
 }
 
 fn registry_paths(key: &str, names: &[&str]) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(names.len());
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for view in [0, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY] {
             for name in names {

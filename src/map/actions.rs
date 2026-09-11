@@ -132,7 +132,7 @@ pub fn parse_actions(ini: &IniFile) -> ActionMap {
         return HashMap::new();
     };
 
-    let mut actions: ActionMap = HashMap::new();
+    let mut actions: ActionMap = HashMap::with_capacity(section.entry_count());
     for key in section.keys() {
         let Some(value) = section.read_name(key, 0x200) else {
             continue;

@@ -743,7 +743,7 @@ fn board_orders(
     }
     waiting.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
 
-    let mut board = Vec::new();
+    let mut board = Vec::with_capacity(waiting.len());
     for (_, id, size) in waiting {
         if PassengerCargo::size_fits_transport(
             planned.total_size(),
@@ -1107,7 +1107,7 @@ pub(crate) fn marks(match_state: &MatchState) -> Vec<FerryRing> {
             refused,
         }
     };
-    let mut rings = Vec::new();
+    let mut rings = Vec::with_capacity(routes.len());
     for route in routes {
         rings.push(ring(route.pickup, false, false));
         rings.push(ring(route.drop, true, false));

@@ -349,7 +349,8 @@ impl Simulation {
         }
         let order = &houses.order();
 
-        let mut detectors = Vec::new();
+        // Upper bound is the live entity count; reserve once instead of doubling.
+        let mut detectors = Vec::with_capacity(substrate.entities.len());
         for entity in substrate.entities.values() {
             if entity.lifecycle.in_limbo() || !entity.lifecycle.object_alive() {
                 continue;

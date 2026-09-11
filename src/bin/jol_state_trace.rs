@@ -106,7 +106,7 @@ impl Trace {
             "unsupported JOL state trace version {}",
             header.version
         );
-        let mut samples = Vec::new();
+        let mut samples = Vec::with_capacity(lines.len());
         for (index, line) in lines.enumerate() {
             let sample: Sample = serde_json::from_str(&line?)
                 .with_context(|| format!("invalid state trace sample on line {}", index + 2))?;

@@ -241,9 +241,9 @@ fn to_gltf(v: Vec3) -> [f32; 3] {
 pub fn build_glb(parts: &[(&str, &VxlFile, Option<&HvaFile>)], palette: &Palette) -> BuiltModel {
     let colors = vertex_colors(palette);
     let mut writer = GlbWriter::default();
-    let mut meshes = Vec::new();
-    let mut nodes = Vec::new();
-    let mut counts = Vec::new();
+    let mut meshes = Vec::with_capacity(parts.len());
+    let mut nodes = Vec::with_capacity(parts.len());
+    let mut counts = Vec::with_capacity(parts.len());
     let mut house_voxels = 0;
     for &(node, vxl, hva) in parts {
         let mut count = PartCounts::default();

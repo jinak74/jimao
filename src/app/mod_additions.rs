@@ -130,7 +130,7 @@ impl MapAdditions {
                 return Ok(None);
             }
         };
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(listing.len());
         let mut game_file = None;
         for path in listing {
             let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {

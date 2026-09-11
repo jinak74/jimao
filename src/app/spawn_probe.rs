@@ -489,7 +489,8 @@ fn mission_chain(
     let mut stage = side
         .and_then(|side| mapsel.and_then(|mapsel| map_select_stage_of(mapsel, side, first)))
         .unwrap_or(0);
-    let mut chain = Vec::new();
+    // Campaign chains stop at MAX_CAMPAIGN_MISSIONS; reserve that ceiling once.
+    let mut chain = Vec::with_capacity(MAX_CAMPAIGN_MISSIONS);
     let mut current = first.to_ascii_uppercase();
 
     while chain.len() < MAX_CAMPAIGN_MISSIONS

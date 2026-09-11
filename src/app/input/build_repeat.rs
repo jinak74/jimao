@@ -52,7 +52,8 @@ impl BuildRepeat {
         queue: &[QueueItemView],
         interned: impl Fn(&str) -> Option<crate::sim::intern::InternedId>,
     ) -> Vec<String> {
-        let mut due = Vec::new();
+        // Each tracked type can contribute at most one due name this pass.
+        let mut due = Vec::with_capacity(self.types.len());
         for repeat in &mut self.types {
             let Some(type_iid) = interned(&repeat.type_id) else {
                 continue;

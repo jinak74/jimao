@@ -139,8 +139,8 @@ pub(super) fn decode_rollups(am: &AssetManager) -> Result<BTreeMap<String, u64>,
 }
 
 pub(super) fn named_file_digests(am: &AssetManager) -> Result<Vec<(String, String, u64)>, String> {
-    let mut rows = Vec::new();
-    let mut failures = Vec::new();
+    let mut rows = Vec::with_capacity(NAMED_FILES.len());
+    let mut failures = Vec::with_capacity(NAMED_FILES.len());
     for (fmt, name) in NAMED_FILES {
 
         let Some(resolved) = crate::asset_tools::locate::locate(am, name) else {
