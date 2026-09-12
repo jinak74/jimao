@@ -82,14 +82,19 @@ pub(crate) fn assign(
         return Vec::new();
     }
 
-    let mut group_of: Vec<(u32, usize)> = Vec::with_capacity(passengers.len());
+    // First-seen type order is preserved; lookup is O(1) average instead of scanning
+    // the growing (type_key → group) table on every passenger.
+    let mut group_of: std::collections::HashMap<u32, usize> =
+        std::collections::HashMap::with_capacity(passengers.len());
     let mut groups: Vec<Vec<usize>> = Vec::with_capacity(passengers.len());
     for (index, passenger) in passengers.iter().enumerate() {
-        let slot = group_of.iter().find(|(key, _)| *key == passenger.type_key);
-        match slot {
-            Some((_, group)) => groups[*group].push(index),
-            None => {
-                group_of.push((passenger.type_key, groups.len()));
+        match group_of.entry(passenger.type_key) {
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                groups[*slot.get()].push(index);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let group = groups.len();
+                slot.insert(group);
                 groups.push(vec![index]);
             }
         }
@@ -106,18 +111,20 @@ pub(crate) fn assign(
     let group_count = groups.len();
     let mut cursors = vec![0_usize; group_count];
     let mut alive = vec![true; group_count];
+    let mut alive_count = group_count;
     let mut cargo: Vec<PassengerCargo> = transports
         .iter()
         .map(|transport| transport.cargo.clone())
         .collect();
     let mut assigned_total = vec![0_usize; transports.len()];
     let mut assigned_by_group = vec![vec![0_usize; transports.len()]; group_count];
-    let mut used_as_transport: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    let mut used_as_passenger: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    let mut orders: Vec<(u64, u64)> =
-        Vec::with_capacity(passengers.len().min(MAX_ORDERS));
+    let mut used_as_transport: std::collections::HashSet<u64> =
+        std::collections::HashSet::with_capacity(transports.len());
+    let mut used_as_passenger: std::collections::HashSet<u64> =
+        std::collections::HashSet::with_capacity(passengers.len());
+    let mut orders: Vec<(u64, u64)> = Vec::with_capacity(passengers.len().min(MAX_ORDERS));
 
-    while alive.iter().any(|&group_alive| group_alive) && orders.len() < MAX_ORDERS {
+    while alive_count > 0 && orders.len() < MAX_ORDERS {
         for group in 0..group_count {
             if !alive[group] || orders.len() >= MAX_ORDERS {
                 continue;
@@ -134,6 +141,7 @@ pub(crate) fn assign(
             }
             if member >= groups[group].len() {
                 alive[group] = false;
+                alive_count -= 1;
                 continue;
             }
             let passenger_index = groups[group][member];
@@ -170,9 +178,11 @@ pub(crate) fn assign(
                 }
             }
             let Some(slot) = best else {
-
                 cursors[group] = member + 1;
-                alive[group] = cursors[group] < groups[group].len();
+                if cursors[group] >= groups[group].len() {
+                    alive[group] = false;
+                    alive_count -= 1;
+                }
                 continue;
             };
             cargo[slot].board_forced_chain(&[(passenger.id, passenger.size)]);
@@ -184,6 +194,7 @@ pub(crate) fn assign(
             cursors[group] = member + 1;
             if cursors[group] >= groups[group].len() {
                 alive[group] = false;
+                alive_count -= 1;
             }
         }
     }
