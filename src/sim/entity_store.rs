@@ -1042,10 +1042,10 @@ impl EntityStore {
             .filter(|&id| self.category_of(id) == Some(EntityCategory::Unit))
     }
 
-    pub(crate) fn building_registry_at(&self, index: usize) -> Option<u64> {
+    pub fn building_registry_at(&self, index: usize) -> Option<u64> {
         self.columns().building_registry.get(index).copied()
     }
-    pub(crate) fn building_registry_len(&self) -> usize {
+    pub fn building_registry_len(&self) -> usize {
         self.columns().building_registry.len()
     }
 

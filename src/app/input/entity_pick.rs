@@ -1246,15 +1246,22 @@ pub(crate) fn is_local_player_selectable_object(
 }
 
 fn building_covers_cell(entities: &EntityStore, rx: u16, ry: u16) -> bool {
-    entities.values().any(|candidate| {
-        if candidate.category() != EntityCategory::Structure
-            || candidate.lifecycle.in_limbo()
-            || !candidate.lifecycle.object_alive()
-        {
-            return false;
+    // Only structures can cover a cell; the building registry skips infantry/vehicles.
+    for index in 0..entities.building_registry_len() {
+        let Some(id) = entities.building_registry_at(index) else {
+            continue;
+        };
+        let Some(candidate) = entities.get(id) else {
+            continue;
+        };
+        if candidate.lifecycle.in_limbo() || !candidate.lifecycle.object_alive() {
+            continue;
         }
-        candidate.footprint_contains_cell((rx, ry))
-    })
+        if candidate.footprint_contains_cell((rx, ry)) {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn pick_entity_at_point<'a>(
