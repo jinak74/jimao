@@ -663,21 +663,27 @@ impl Simulation {
         let mut best = None;
         let mut best_distance = i32::MAX;
 
-        for (building_id, building) in self.substrate.entities.iter_sorted().rev() {
-            if building.category() != crate::map::entities::EntityCategory::Structure
-                || !crate::sim::passenger::building_can_be_occupied_by(
-                    self.playfield_bounds(),
-                    &self.substrate.entities,
-                    &self.interner,
-                    &self.type_tech_levels,
-                    &self.house_alliances,
-                    &self.houses,
-                    self.resolved_terrain.as_ref(),
-                    rules,
-                    building_id,
-                    id,
-                )
-            {
+        // Registry is id-sorted; reverse walk keeps the prior reverse-id tie-break.
+        let building_count = self.substrate.entities.building_registry_len();
+        for index in (0..building_count).rev() {
+            let Some(building_id) = self.substrate.entities.building_registry_at(index) else {
+                continue;
+            };
+            let Some(building) = self.substrate.entities.get(building_id) else {
+                continue;
+            };
+            if !crate::sim::passenger::building_can_be_occupied_by(
+                self.playfield_bounds(),
+                &self.substrate.entities,
+                &self.interner,
+                &self.type_tech_levels,
+                &self.house_alliances,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                rules,
+                building_id,
+                id,
+            ) {
                 continue;
             }
             let Some(foot) = self.substrate.entities.get(id) else {
