@@ -663,22 +663,16 @@ pub fn producer_candidates_for_owner_category(
     require_matching_factory: bool,
     interner: &crate::sim::intern::StringInterner,
 ) -> Vec<(u64, u16, u16, String)> {
-    let mut preferred_factories: Vec<(u64, u16, u16, String)> = Vec::new();
-    for e in entities.values() {
-
-        if e.death.is_dying() {
+    let Some(owner_id) = interner.get(owner) else {
+        return Vec::new();
+    };
+    let owned = entities.owned_ids(owner_id, EntityCategory::Structure);
+    let mut preferred_factories: Vec<(u64, u16, u16, String)> = Vec::with_capacity(owned.len());
+    for &id in owned {
+        let Some(e) = entities.get(id) else {
             continue;
-        }
-        if e.lifecycle.in_limbo() {
-            continue;
-        }
-        if !interner.resolve(e.owner()).eq_ignore_ascii_case(owner) {
-            continue;
-        }
-        if e.category() != EntityCategory::Structure {
-            continue;
-        }
-        if e.building_up() {
+        };
+        if e.death.is_dying() || e.lifecycle.in_limbo() || e.building_up() {
             continue;
         }
         let type_ref_str = interner.resolve(e.type_ref());
