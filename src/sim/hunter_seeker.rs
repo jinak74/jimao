@@ -75,21 +75,37 @@ pub(crate) fn acquire_hunter_seeker_target(
     };
     let prefer_players = human && directed && settings.is_none_or(|s| !s.random_only);
     let mut preferred = false;
-    let mut candidates = Vec::with_capacity(entities.len());
+    // Resolve the house gate once per owner. Friendly / out-of-policy stores then skip
+    // before object_type / terrain work, while values() order (and thus RNG picks) stays put.
+    let house_mask = policy.map_or(HouseMask::ENEMIES, |p| p.affects_house());
+    let mut allowed_owners = std::collections::HashSet::new();
+    let mut owner_budget = 0usize;
+    const OWNED_CATEGORIES: [EntityCategory; 4] = [
+        EntityCategory::Infantry,
+        EntityCategory::Structure,
+        EntityCategory::Unit,
+        EntityCategory::Aircraft,
+    ];
+    if let Some(enemy) = designated_enemy {
+        allowed_owners.insert(enemy);
+        for category in OWNED_CATEGORIES {
+            owner_budget += entities.owned_ids(enemy, category).len();
+        }
+    } else {
+        for &owner in houses.keys() {
+            if !house_mask.intersects(ares_house_relation(interner, alliances, source, owner)) {
+                continue;
+            }
+            allowed_owners.insert(owner);
+            for category in OWNED_CATEGORIES {
+                owner_budget += entities.owned_ids(owner, category).len();
+            }
+        }
+    }
+    let mut candidates = Vec::with_capacity(owner_budget);
 
     for candidate in entities.values() {
-        if if let Some(enemy) = designated_enemy {
-            candidate.owner() != enemy
-        } else {
-            !policy
-                .map_or(HouseMask::ENEMIES, |p| p.affects_house())
-                .intersects(ares_house_relation(
-                    interner,
-                    alliances,
-                    source,
-                    candidate.owner(),
-                ))
-        } {
+        if !allowed_owners.contains(&candidate.owner()) {
             continue;
         }
         if candidate.health.current() <= 0
@@ -113,9 +129,7 @@ pub(crate) fn acquire_hunter_seeker_target(
             || (session.harvester_immune()
                 && candidate.category() == EntityCategory::Unit
                 && ty.harvester)
-
-            || session
-                .no_harvester_auto_attack_spares(candidate.category(), ty)
+            || session.no_harvester_auto_attack_spares(candidate.category(), ty)
         {
             continue;
         }
