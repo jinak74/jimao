@@ -219,6 +219,14 @@ pub(crate) struct PathBatch {
     #[serde(skip)]
     entry_facts: EntryFacts,
 
+    /// Ephemeral partition buffers reused each search pass (not part of sim hash).
+    #[serde(skip)]
+    scratch_repath: [Vec<(u64, WaitingRequest)>; 2],
+    #[serde(skip)]
+    scratch_others: Vec<(u64, WaitingRequest)>,
+    #[serde(skip)]
+    scratch_turn: Vec<(u64, WaitingRequest)>,
+
     #[cfg(any(test, feature = "test-support"))]
     #[serde(skip)]
     used: [usize; 2],
@@ -602,65 +610,71 @@ impl Simulation {
         beside: (usize, impl Fn(&Simulation, usize) -> Option<B> + Sync),
     ) -> Option<Vec<B>> {
         let frame = self.session.binary_frame();
-        let Some(batch) = self.path_batch.as_mut() else {
-            return None;
-        };
         let started = Instant::now();
-        batch.ready.clear();
-        #[cfg(any(test, feature = "test-support"))]
-        batch.answered.clear();
+        let (waiting, searched, repaths, turn) = {
+            let Some(batch) = self.path_batch.as_mut() else {
+                return None;
+            };
+            batch.ready.clear();
+            #[cfg(any(test, feature = "test-support"))]
+            batch.answered.clear();
 
-        batch.left_out_code2.clear();
-        batch.left_out_recursions.clear();
-        let pending = &mut batch.pending;
-        if pending.is_empty() {
-            batch
-                .stats
-                .finish(started.elapsed(), 0, 0, 0, 0, 0, [0; 2], 0);
-            return None;
-        }
-
-        pending.sort_by_key(|&(id, _)| id);
-        pending.dedup_by(|later, earlier| {
-            if later.0 == earlier.0 {
-                earlier.1 = later.1;
-                true
-            } else {
-                false
+            batch.left_out_code2.clear();
+            batch.left_out_recursions.clear();
+            let pending = &mut batch.pending;
+            if pending.is_empty() {
+                batch
+                    .stats
+                    .finish(started.elapsed(), 0, 0, 0, 0, 0, [0; 2], 0);
+                return None;
             }
-        });
-        let waiting = pending.len();
-        let mut repath_turns: [Vec<(u64, WaitingRequest)>; 2] = Default::default();
-        let mut others = Vec::with_capacity(waiting);
-        for entry in pending.drain(..) {
-            match entry.1.repath_turn() {
-                Some(turn) => repath_turns[turn].push(entry),
-                None => others.push(entry),
+
+            pending.sort_by_key(|&(id, _)| id);
+            pending.dedup_by(|later, earlier| {
+                if later.0 == earlier.0 {
+                    earlier.1 = later.1;
+                    true
+                } else {
+                    false
+                }
+            });
+            let waiting = pending.len();
+            for bucket in &mut batch.scratch_repath {
+                bucket.clear();
             }
-        }
+            batch.scratch_others.clear();
+            batch.scratch_others.reserve(waiting);
+            for entry in pending.drain(..) {
+                match entry.1.repath_turn() {
+                    Some(turn) => batch.scratch_repath[turn].push(entry),
+                    None => batch.scratch_others.push(entry),
+                }
+            }
 
-        let mut turn = Vec::new();
-        let mut repaths = [0; 2];
-        for ((count, next), taken) in repaths
-            .iter_mut()
-            .zip(&mut batch.next_repath)
-            .zip(repath_turns)
-        {
-            let (taken, left_out) = take_turn(taken, next, SEARCHES_PER_PASS);
-            batch
-                .left_out_code2
-                .extend(left_out.iter().filter_map(code2_urgency));
-            *count = taken.len();
-            turn.extend(taken);
-        }
+            batch.scratch_turn.clear();
+            let mut repaths = [0; 2];
+            for index in 0..2 {
+                let taken = std::mem::take(&mut batch.scratch_repath[index]);
+                let (taken, left_out) =
+                    take_turn(taken, &mut batch.next_repath[index], SEARCHES_PER_PASS);
+                batch
+                    .left_out_code2
+                    .extend(left_out.iter().filter_map(code2_urgency));
+                repaths[index] = taken.len();
+                batch.scratch_turn.extend(taken);
+            }
 
-        let (others, left_out) = take_turn(others, &mut batch.next_turn, SEARCHES_PER_PASS);
-        batch.left_out_recursions = left_out
-            .into_iter()
-            .filter(|&(_, request)| request.is_recursion())
-            .collect();
-        turn.extend(others);
-        let searched = turn.len();
+            let others = std::mem::take(&mut batch.scratch_others);
+            let (others, left_out) = take_turn(others, &mut batch.next_turn, SEARCHES_PER_PASS);
+            batch.left_out_recursions = left_out
+                .into_iter()
+                .filter(|&(_, request)| request.is_recursion())
+                .collect();
+            batch.scratch_turn.extend(others);
+            let turn = std::mem::take(&mut batch.scratch_turn);
+            let searched = turn.len();
+            (waiting, searched, repaths, turn)
+        };
         let (turns, expanded, repaths_made, largest_search, beside) =
             match path_grid_snapshot(&self.path_grid) {
                 Some(grid) if self.overlay_grid.is_some() && self.resolved_terrain.is_some() => {
@@ -672,7 +686,8 @@ impl Simulation {
         let batch = self.path_batch.as_mut().expect("batching is on");
         let mut cut = [false; 2];
         let mut capped = 0;
-        for (id, request) in turn {
+        let mut turn = turn;
+        for (id, request) in turn.drain(..) {
             match turns.next().unwrap_or(Turn::Searched(None)) {
                 Turn::Searched(answer) => {
                     let slot = ReadySlot {
@@ -702,6 +717,8 @@ impl Simulation {
                 }
             }
         }
+        // Keep the drained capacity on the batch for the next pass.
+        batch.scratch_turn = turn;
         #[cfg(any(test, feature = "test-support"))]
         {
             batch.answered = batch.ready.keys().copied().collect();
