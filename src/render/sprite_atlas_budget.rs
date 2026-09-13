@@ -438,9 +438,10 @@ impl PictureBudget {
         let Some(&slot) = self.slot_index.get(frame) else {
             return;
         };
-        if self.keys.contains_key(key) {
+        use std::collections::hash_map::Entry;
+        let Entry::Vacant(map_slot) = self.keys.entry(key.clone()) else {
             return;
-        }
+        };
         let keys = &mut self.slots[slot as usize].keys;
 
         if !keys.iter().any(|other| other.type_id == key.type_id) {
@@ -450,7 +451,7 @@ impl PictureBudget {
                 .push(slot);
         }
         keys.push(key.clone());
-        self.keys.insert(key.clone(), slot);
+        map_slot.insert(slot);
     }
 
     pub(super) fn drawn(&self, key: &ShpSpriteKey, entry: &ShpSpriteEntry) {

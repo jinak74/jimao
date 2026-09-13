@@ -145,9 +145,10 @@ impl PictureStream {
         allow(dead_code)
     )]
     pub(crate) fn add_frame(&mut self, id: &PictureFrameId, origin: [u32; 2], size: [u32; 2]) {
-        if self.slot_index.contains_key(id) {
+        use std::collections::hash_map::Entry;
+        let Entry::Vacant(slot_entry) = self.slot_index.entry(id.clone()) else {
             return;
-        }
+        };
         let Some(&file) = self.file_index.get(&(id.file.clone(), id.size)) else {
             return;
         };
@@ -164,7 +165,7 @@ impl PictureStream {
         let Ok(slot) = u32::try_from(self.slots.len()) else {
             return;
         };
-        self.slot_index.insert(id.clone(), slot);
+        slot_entry.insert(slot);
         self.slots.push(Slot {
             file,
             frame: id.frame,
@@ -190,14 +191,15 @@ impl PictureStream {
         let Some(&slot) = self.slot_index.get(frame) else {
             return;
         };
-        if self.keys.contains_key(key) {
+        use std::collections::hash_map::Entry;
+        let Entry::Vacant(stream) = self.keys.entry(key.clone()) else {
             return;
-        }
+        };
         self.slots[slot as usize].keys.push(key.clone());
         let hd = self.slots[slot as usize]
             .place
             .map(|(page, at)| (self.hd_entry(slot, page, at, entry), page));
-        self.keys.insert(key.clone(), KeyStream { slot, hd });
+        stream.insert(KeyStream { slot, hd });
     }
 
     pub(crate) fn entry(&self, key: &ShpSpriteKey) -> Option<&ShpSpriteEntry> {
