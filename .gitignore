@@ -36,3 +36,10 @@ __pycache__/
 .DS_Store
 Thumbs.db
 [Dd]esktop.ini
+
+# Local goal scratchpad
+.goal-200-commits/
+
+
+.cargo/
+

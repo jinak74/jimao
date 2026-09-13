@@ -2237,7 +2237,7 @@ impl AssetManager {
 
     fn installed_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
         let key = loose_lookup_key(name)?;
-        self.loose_files.get(&key)
+        self.loose_files.get(key.as_ref())
     }
 
     fn mod_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
@@ -2283,7 +2283,7 @@ fn archive_name_matches(stored_name: &str, requested_name: &str) -> bool {
         .any(|key| key.eq_ignore_ascii_case(requested_name))
 }
 
-fn loose_lookup_key(name: &str) -> Option<String> {
+fn loose_lookup_key(name: &str) -> Option<std::borrow::Cow<'_, str>> {
     let path = Path::new(name);
     if path
         .parent()
@@ -2291,9 +2291,13 @@ fn loose_lookup_key(name: &str) -> Option<String> {
     {
         return None;
     }
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase)
+    let file = path.file_name().and_then(OsStr::to_str)?;
+    // Retail callers often already pass lowercase MIX-style names; skip the alloc.
+    if file.bytes().all(|b| !b.is_ascii_uppercase()) {
+        Some(std::borrow::Cow::Borrowed(file))
+    } else {
+        Some(std::borrow::Cow::Owned(file.to_ascii_lowercase()))
+    }
 }
 
 pub(crate) fn retail_enumerated_file(path: &Path) -> bool {
