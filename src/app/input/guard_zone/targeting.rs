@@ -413,16 +413,37 @@ pub(super) fn has_any_in_range_enemy(
     profile: WeaponProfile,
 ) -> bool {
     let actor_cell = (actor.entity.position.rx(), actor.entity.position.ry());
-    ctx.sim.entities().values().any(|candidate| {
-        let cell = (candidate.position.rx(), candidate.position.ry());
-        if !within(actor_cell, cell, profile.range_cells) {
-            return false;
+    let occupancy = ctx.sim.occupancy();
+    let range = profile.range_cells;
+    let min_range = profile.min_range_cells;
+    for dy in -range..=range {
+        for dx in -range..=range {
+            let Some(cell) = offset_cell(actor_cell, dx, dy) else {
+                continue;
+            };
+            if !within(actor_cell, cell, range) {
+                continue;
+            }
+            if min_range > 0 && within(actor_cell, cell, min_range) {
+                continue;
+            }
+            let Some(occupants) = occupancy.get(cell.0, cell.1) else {
+                continue;
+            };
+            for occupant in &occupants.occupants {
+                if enemy_valid_in_radius(ctx, actor, occupant.entity_id, center, radius_cells) {
+                    return true;
+                }
+            }
         }
-        if profile.min_range_cells > 0 && within(actor_cell, cell, profile.min_range_cells) {
-            return false;
-        }
-        enemy_valid_in_radius(ctx, actor, candidate.stable_id(), center, radius_cells)
-    })
+    }
+    false
+}
+
+fn offset_cell(base: (u16, u16), dx: i64, dy: i64) -> Option<(u16, u16)> {
+    let x = i64::from(base.0).checked_add(dx)?;
+    let y = i64::from(base.1).checked_add(dy)?;
+    Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
 }
 
 fn threat_priority_tier(
