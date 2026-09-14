@@ -1096,12 +1096,16 @@ pub fn is_within_build_area(
         return false;
     }
     let ares = rules.ares_form();
-    for e in entities.values() {
+    // Only structures provide base space; walk the building registry instead of the full store.
+    for index in 0..entities.building_registry_len() {
+        let Some(id) = entities.building_registry_at(index) else {
+            continue;
+        };
+        let Some(e) = entities.get(id) else {
+            continue;
+        };
 
         if e.death.is_dying() || e.lifecycle.in_limbo() {
-            continue;
-        }
-        if e.category() != EntityCategory::Structure {
             continue;
         }
         if !ares && !e.unit_delivery_provides_base_space() {
