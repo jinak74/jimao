@@ -580,28 +580,62 @@ impl OreGrowthState {
         self.reset_native_tiberium_classes(tiberium_types.len(), current_frame);
         let cells = native_rebuild_cells(native_rect, overlay_grid);
         let mut stats = NativeTiberiumRebuildStats::default();
-        for ty in tiberium_types.types() {
-            stats.growth_entries += self.rebuild_growth_queue_for_type(
-                ty.id,
-                overlay_grid,
-                overlay_registry,
-                tiberium_types,
+        // One cell pass: resolve overlay→type once, then seed growth and spread for that type.
+        for &(rx, ry) in &cells {
+            let Some(type_id) =
+                current_tiberium_type(overlay_grid, overlay_registry, tiberium_types, rx, ry)?
+            else {
+                continue;
+            };
+            if self
+                .native_tiberium
+                .classes
+                .get(type_id.0 as usize)
+                .is_none()
+            {
+                continue;
+            }
+            let Some(ty) = tiberium_types.get(type_id) else {
+                continue;
+            };
+            let overlay_data = overlay_grid.cell(rx, ry).overlay_data;
+            if native_can_grow_tiberium(
+                ty,
+                overlay_data,
                 resolved_terrain,
+                (rx, ry),
                 basic_growth_enabled,
-                &cells,
-            )?;
-        }
-        for ty in tiberium_types.types() {
-            stats.spread_entries += self.rebuild_spread_queue_for_type(
-                ty.id,
+            ) {
+                let class = &mut self.native_tiberium.classes[type_id.0 as usize];
+                class.growth.push(NativeTiberiumQueueEntry {
+                    rx,
+                    ry,
+                    priority_bits: 0.0f32.to_bits(),
+                });
+                class.growth_bitmap.insert((rx, ry));
+                stats.growth_entries += 1;
+            }
+            if can_spread_tiberium(
                 overlay_grid,
                 overlay_registry,
                 tiberium_types,
                 resolved_terrain,
-                occupied_cells,
+                occupied_cells.contains(&(rx, ry)),
+                rx,
+                ry,
                 tiberium_spreads_enabled,
-                &cells,
-            )?;
+            )?
+            .is_some()
+            {
+                let class = &mut self.native_tiberium.classes[type_id.0 as usize];
+                class.spread.push(NativeTiberiumQueueEntry {
+                    rx,
+                    ry,
+                    priority_bits: 0.0f32.to_bits(),
+                });
+                class.spread_bitmap.insert((rx, ry));
+                stats.spread_entries += 1;
+            }
         }
         Ok(stats)
     }
