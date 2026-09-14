@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     AIR_OVERKILL_HARD_CAP_PCT, AIR_OVERKILL_SOFT_CAP_PCT, Cell, GROUND_HOLD_RADIUS_CELLS,
@@ -521,71 +521,99 @@ pub(super) fn find_guard_enemy(
     let ranged_ground =
         search.guard_kind == GuardKind::Ground && search.profile.is_ranged_standoff();
     let mut best: Option<CandidateRank> = None;
+    let occupancy = ctx.sim.occupancy();
+    let radius = search.radius_cells;
+    let mut seen = BTreeSet::new();
 
-    for candidate in ctx.sim.entities().values() {
-        let candidate_id = candidate.stable_id();
-        if !enemy_valid_in_radius(ctx, actor, candidate_id, search.center, search.radius_cells) {
-            continue;
-        }
-        let Some(candidate_obj) = ctx
-            .sim
-            .interner()
-            .object_type(candidate.type_ref(), ctx.rules)
-        else {
-            continue;
-        };
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let Some(cell) = offset_cell(search.center, dx, dy) else {
+                continue;
+            };
+            if !within(search.center, cell, radius) {
+                continue;
+            }
+            let Some(occupants) = occupancy.get(cell.0, cell.1) else {
+                continue;
+            };
+            for occupant in &occupants.occupants {
+                let candidate_id = occupant.entity_id;
+                if !seen.insert(candidate_id) {
+                    continue;
+                }
+                if !enemy_valid_in_radius(ctx, actor, candidate_id, search.center, search.radius_cells)
+                {
+                    continue;
+                }
+                let Some(candidate) = ctx.sim.entities().get(candidate_id) else {
+                    continue;
+                };
+                let Some(candidate_obj) = ctx
+                    .sim
+                    .interner()
+                    .object_type(candidate.type_ref(), ctx.rules)
+                else {
+                    continue;
+                };
 
-        let hp = candidate.health.current().max(1);
-        let (soft_cap, hard_cap) = overkill_caps(hp, search.finite_ammo_air);
-        let already = assigned_damage.get(&candidate_id).copied().unwrap_or(0);
+                let hp = candidate.health.current().max(1);
+                let (soft_cap, hard_cap) = overkill_caps(hp, search.finite_ammo_air);
+                let already = assigned_damage.get(&candidate_id).copied().unwrap_or(0);
 
-        if search.finite_ammo_air && already >= hard_cap {
-            continue;
-        }
-        let saturated = already >= soft_cap;
-        let saturation_pct = if saturated {
-            (already * 100) / i64::from(hp)
-        } else {
-            0
-        };
+                if search.finite_ammo_air && already >= hard_cap {
+                    continue;
+                }
+                let saturated = already >= soft_cap;
+                let saturation_pct = if saturated {
+                    (already * 100) / i64::from(hp)
+                } else {
+                    0
+                };
 
-        let cell = (candidate.position.rx(), candidate.position.ry());
-        let dist_actor_sq = cell_dist_sq(actor_cell, cell);
-        let dist_center_sq = cell_dist_sq(search.center, cell);
+                let cell = (candidate.position.rx(), candidate.position.ry());
+                let dist_actor_sq = cell_dist_sq(actor_cell, cell);
+                let dist_center_sq = cell_dist_sq(search.center, cell);
 
-        let needs_advance = if ranged_ground {
-            !within(actor_cell, cell, search.profile.range_cells)
-                || (search.profile.min_range_cells > 0
-                    && within(actor_cell, cell, search.profile.min_range_cells))
-        } else {
-            false
-        };
+                let needs_advance = if ranged_ground {
+                    !within(actor_cell, cell, search.profile.range_cells)
+                        || (search.profile.min_range_cells > 0
+                            && within(actor_cell, cell, search.profile.min_range_cells))
+                } else {
+                    false
+                };
 
-        let (can_hit_air, can_hit_ground) =
-            candidate_threat_capabilities(ctx.sim, ctx.rules, candidate, candidate_obj);
-        let (_, effectiveness_pct) =
-            expected_salvo_and_effectiveness(ctx.sim, ctx.rules, actor, candidate, candidate_obj);
-        let (tier, neg_priority_score) = threat_priority_tier(
-            search.guard_kind,
-            candidate,
-            candidate_obj,
-            can_hit_air,
-            can_hit_ground,
-            effectiveness_pct,
-        );
+                let (can_hit_air, can_hit_ground) =
+                    candidate_threat_capabilities(ctx.sim, ctx.rules, candidate, candidate_obj);
+                let (_, effectiveness_pct) = expected_salvo_and_effectiveness(
+                    ctx.sim,
+                    ctx.rules,
+                    actor,
+                    candidate,
+                    candidate_obj,
+                );
+                let (tier, neg_priority_score) = threat_priority_tier(
+                    search.guard_kind,
+                    candidate,
+                    candidate_obj,
+                    can_hit_air,
+                    can_hit_ground,
+                    effectiveness_pct,
+                );
 
-        let rank = CandidateRank {
-            saturated,
-            saturation_pct,
-            needs_advance,
-            tier,
-            neg_priority_score,
-            dist_actor_sq,
-            dist_center_sq,
-            candidate_id,
-        };
-        if best.is_none_or(|best_rank| rank < best_rank) {
-            best = Some(rank);
+                let rank = CandidateRank {
+                    saturated,
+                    saturation_pct,
+                    needs_advance,
+                    tier,
+                    neg_priority_score,
+                    dist_actor_sq,
+                    dist_center_sq,
+                    candidate_id,
+                };
+                if best.is_none_or(|best_rank| rank < best_rank) {
+                    best = Some(rank);
+                }
+            }
         }
     }
     best.map(|rank| rank.candidate_id)
@@ -618,12 +646,14 @@ pub(super) fn find_friendly_dock(
     }
     let ac_cell = (aircraft.entity.position.rx(), aircraft.entity.position.ry());
     let mut best: Option<((bool, i64, u64), u64)> = None;
-    for candidate in sim.entities().values() {
-        if candidate.category() != EntityCategory::Structure
-            || !candidate.is_alive()
+    let owner = aircraft.entity.owner();
+    for &id in sim.entities().owned_ids(owner, EntityCategory::Structure) {
+        let Some(candidate) = sim.entities().get(id) else {
+            continue;
+        };
+        if !candidate.is_alive()
             || candidate.death.is_dying()
             || candidate.lifecycle.in_limbo()
-            || candidate.owner() != aircraft.entity.owner()
         {
             continue;
         }

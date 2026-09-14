@@ -1258,7 +1258,7 @@ impl EntityStore {
         }
     }
 
-    pub(crate) fn owned_ids(&self, owner: InternedId, category: EntityCategory) -> &[u64] {
+    pub fn owned_ids(&self, owner: InternedId, category: EntityCategory) -> &[u64] {
         let ids = self
             .columns()
             .owned
