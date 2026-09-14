@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::FrameEffects;
@@ -143,15 +143,22 @@ impl CaptureManagerStore {
     }
 
     fn rebuild(&mut self, entities: &EntityStore) {
-        self.records = entities
-            .iter_sorted()
-            .filter_map(|(id, entity)| {
-                entity
-                    .capture_manager()
-                    .cloned()
-                    .map(|manager| (id, manager))
-            })
-            .collect();
+        let mut keep = BTreeSet::new();
+        for (id, entity) in entities.iter_sorted() {
+            let Some(manager) = entity.capture_manager() else {
+                continue;
+            };
+            keep.insert(id);
+            match self.records.entry(id) {
+                std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                    occupied.get_mut().clone_from(manager);
+                }
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(manager.clone());
+                }
+            }
+        }
+        self.records.retain(|id, _| keep.contains(id));
     }
 
     fn remove(&mut self, entities: &mut EntityStore, controller: u64) {
