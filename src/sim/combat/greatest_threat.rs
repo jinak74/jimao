@@ -1680,6 +1680,18 @@ fn scan_cell_for_target(
     coord: (i16, i16),
     zone: Option<u32>,
 ) -> Option<u64> {
+    let (rx, ry) = if let Some(terrain) = ctx.terrain {
+        let cell = terrain.native_cell_identity(coord);
+        let NativeCellIdentity::Real(index) = cell else {
+
+            return None;
+        };
+        (terrain.cells()[index].rx, terrain.cells()[index].ry)
+    } else {
+        (u16::try_from(coord.0).ok()?, u16::try_from(coord.1).ok()?)
+    };
+    // Empty occupancy cannot yield an entity target; skip zone work.
+    let layer = ctx.cell_list(rx, ry)?;
 
     if let Some(zone) = zone
         && ctx
@@ -1698,18 +1710,6 @@ fn scan_cell_for_target(
     {
         return None;
     }
-
-    let (rx, ry) = if let Some(terrain) = ctx.terrain {
-        let cell = terrain.native_cell_identity(coord);
-        let NativeCellIdentity::Real(index) = cell else {
-
-            return None;
-        };
-        (terrain.cells()[index].rx, terrain.cells()[index].ry)
-    } else {
-        (u16::try_from(coord.0).ok()?, u16::try_from(coord.1).ok()?)
-    };
-    let layer = ctx.cell_list(rx, ry)?;
     if !ctx.offers_first_non_ally() {
         return walk_cell_list(ctx, state, rx, ry, layer);
     }
