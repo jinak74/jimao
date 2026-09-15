@@ -735,17 +735,29 @@ impl TeamScriptVm {
     }
 
     pub fn register_script(&mut self, definition: TeamScriptDefinition) {
-        if !self.scripts.contains_key(&definition.id) {
-            self.script_order.push(definition.id);
+        use std::collections::btree_map::Entry;
+        match self.scripts.entry(definition.id) {
+            Entry::Vacant(slot) => {
+                self.script_order.push(definition.id);
+                slot.insert(definition);
+            }
+            Entry::Occupied(mut slot) => {
+                slot.insert(definition);
+            }
         }
-        self.scripts.insert(definition.id, definition);
     }
 
     pub fn register_task_force(&mut self, definition: TeamTaskForceDefinition) {
-        if !self.task_forces.contains_key(&definition.id) {
-            self.task_force_order.push(definition.id);
+        use std::collections::btree_map::Entry;
+        match self.task_forces.entry(definition.id) {
+            Entry::Vacant(slot) => {
+                self.task_force_order.push(definition.id);
+                slot.insert(definition);
+            }
+            Entry::Occupied(mut slot) => {
+                slot.insert(definition);
+            }
         }
-        self.task_forces.insert(definition.id, definition);
     }
 
     pub fn register_team_type(&mut self, definition: TeamTypeDefinition) {
@@ -754,15 +766,20 @@ impl TeamScriptVm {
     }
 
     pub fn register_ai_trigger(&mut self, definition: TeamAiTriggerDefinition) {
-        if !self.ai_triggers.contains_key(&definition.id) {
-            self.ai_trigger_order.push(definition.id);
-        }
-
+        use std::collections::btree_map::Entry;
         self.ai_trigger_records
             .entry(definition.id)
             .and_modify(|record| record.weight = definition.weights[0])
             .or_insert_with(|| AiTriggerTrackRecord::new(definition.weights[0]));
-        self.ai_triggers.insert(definition.id, definition);
+        match self.ai_triggers.entry(definition.id) {
+            Entry::Vacant(slot) => {
+                self.ai_trigger_order.push(definition.id);
+                slot.insert(definition);
+            }
+            Entry::Occupied(mut slot) => {
+                slot.insert(definition);
+            }
+        }
     }
 
     pub(crate) fn construct_team(
