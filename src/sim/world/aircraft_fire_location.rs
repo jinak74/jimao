@@ -321,30 +321,30 @@ fn landing_cell_claims(
 
     let mut reserved: Vec<usize> = Vec::new();
     let mut reserved_dummy = false;
-    let mut reserved_cells = Vec::with_capacity(entities.len());
-    for other in entities.values() {
-        if carried == Some(other.stable_id())
-            || own == Some(other.stable_id())
-
-            || !other.lifecycle.cell_marked()
-            || other.lifecycle.in_limbo()
-            || !matches!(
-                other.category(),
-                EntityCategory::Unit | EntityCategory::Infantry | EntityCategory::Aircraft
-            )
-        {
-            continue;
-        }
-        let coord = ground_pose::position_world_coord(&other.position);
-        occupied.push(((coord.x / 256) as i16, (coord.y / 256) as i16));
-        if let Some(NavTargetRef::Cell { rx, ry }) = other.navigation.nav_com() {
-            match terrain {
-
-                Some(t) => match t.native_fixed_cell_index(rx as i16, ry as i16) {
-                    Some(index) => reserved.push(index),
-                    None => reserved_dummy = true,
-                },
-                None => reserved_cells.push((rx as i16, ry as i16)),
+    let mut reserved_cells = Vec::new();
+    for category in [
+        EntityCategory::Unit,
+        EntityCategory::Infantry,
+        EntityCategory::Aircraft,
+    ] {
+        for other in entities.values_of_category(category) {
+            if carried == Some(other.stable_id())
+                || own == Some(other.stable_id())
+                || !other.lifecycle.cell_marked()
+                || other.lifecycle.in_limbo()
+            {
+                continue;
+            }
+            let coord = ground_pose::position_world_coord(&other.position);
+            occupied.push(((coord.x / 256) as i16, (coord.y / 256) as i16));
+            if let Some(NavTargetRef::Cell { rx, ry }) = other.navigation.nav_com() {
+                match terrain {
+                    Some(t) => match t.native_fixed_cell_index(rx as i16, ry as i16) {
+                        Some(index) => reserved.push(index),
+                        None => reserved_dummy = true,
+                    },
+                    None => reserved_cells.push((rx as i16, ry as i16)),
+                }
             }
         }
     }
