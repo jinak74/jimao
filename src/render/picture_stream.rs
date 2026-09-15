@@ -191,14 +191,15 @@ impl PictureStream {
         let Some(&slot) = self.slot_index.get(frame) else {
             return;
         };
+        // Build HD entry before taking the keys map Entry (hd_entry needs &self).
+        let hd = self.slots[slot as usize]
+            .place
+            .map(|(page, at)| (self.hd_entry(slot, page, at, entry), page));
         use std::collections::hash_map::Entry;
         let Entry::Vacant(stream) = self.keys.entry(key.clone()) else {
             return;
         };
         self.slots[slot as usize].keys.push(key.clone());
-        let hd = self.slots[slot as usize]
-            .place
-            .map(|(page, at)| (self.hd_entry(slot, page, at, entry), page));
         stream.insert(KeyStream { slot, hd });
     }
 
