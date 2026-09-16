@@ -1,4 +1,5 @@
-use super::targeting::{TargetScanCtx, visible_hostile_in_radius};
+use super::targeting::{TargetScanCtx, offset_cell, visible_hostile_in_radius};
+use std::collections::BTreeSet;
 use super::{
     Cell, FACTORY_EXIT_RADIUS_CELLS, GUARD_RADIUS_CELLS, GuardKind,
     SUPPORT_FRIENDLY_SAFE_RADIUS_CELLS, cell_dist_sq, within,
@@ -107,8 +108,7 @@ pub(super) fn find_nearest_compatible_factory(
     let unit_cell = (unit.position.rx(), unit.position.ry());
     let category = unit.category();
     let mut best: Option<((bool, i64, u64), u64)> = None;
-    for candidate in sim.entities().values() {
-        let candidate_id = candidate.stable_id();
+    for &candidate_id in sim.entities().owned_ids(owner, EntityCategory::Structure) {
         let Some((building, building_obj, _)) =
             guard_factory_alive(sim, control, rules, candidate_id, owner)
         else {
@@ -223,43 +223,71 @@ pub(super) fn find_support_strike_cell(
 
     let mut enemies: Vec<(u64, Cell, i64)> = Vec::new();
     let mut friendlies: Vec<Cell> = Vec::new();
+    let scan_radius = if check_friendly_fire {
+        GUARD_RADIUS_CELLS + SUPPORT_FRIENDLY_SAFE_RADIUS_CELLS
+    } else {
+        GUARD_RADIUS_CELLS
+    };
+    let occupancy = ctx.sim.occupancy();
+    let mut seen = BTreeSet::new();
 
-    for entity in ctx.sim.entities().values() {
-        if !entity.is_alive()
-            || entity.death.is_dying()
-            || entity.lifecycle.in_limbo()
-            || entity.passenger_role().is_inside_transport()
-            || entity.is_warped_out()
-        {
-            continue;
-        }
-        let cell = (entity.position.rx(), entity.position.ry());
-        if combat_weapon::is_ally_by_object(
-            Some(ctx.sim.house_alliances()),
-            ctx.sim.interner(),
-            ctx.owner,
-            entity.owner(),
-        ) {
-            if check_friendly_fire
-                && within(
-                    cell,
-                    center,
-                    GUARD_RADIUS_CELLS + SUPPORT_FRIENDLY_SAFE_RADIUS_CELLS,
-                )
-            {
-                friendlies.push(cell);
+    for dy in -scan_radius..=scan_radius {
+        for dx in -scan_radius..=scan_radius {
+            let Some(cell) = offset_cell(center, dx, dy) else {
+                continue;
+            };
+            if !within(center, cell, scan_radius) {
+                continue;
             }
-            continue;
+            let Some(occupants) = occupancy.get(cell.0, cell.1) else {
+                continue;
+            };
+            for occupant in &occupants.occupants {
+                let entity_id = occupant.entity_id;
+                if !seen.insert(entity_id) {
+                    continue;
+                }
+                let Some(entity) = ctx.sim.entities().get(entity_id) else {
+                    continue;
+                };
+                if !entity.is_alive()
+                    || entity.death.is_dying()
+                    || entity.lifecycle.in_limbo()
+                    || entity.passenger_role().is_inside_transport()
+                    || entity.is_warped_out()
+                {
+                    continue;
+                }
+                let cell = (entity.position.rx(), entity.position.ry());
+                if combat_weapon::is_ally_by_object(
+                    Some(ctx.sim.house_alliances()),
+                    ctx.sim.interner(),
+                    ctx.owner,
+                    entity.owner(),
+                ) {
+                    if check_friendly_fire
+                        && within(
+                            cell,
+                            center,
+                            GUARD_RADIUS_CELLS + SUPPORT_FRIENDLY_SAFE_RADIUS_CELLS,
+                        )
+                    {
+                        friendlies.push(cell);
+                    }
+                    continue;
+                }
+                if infantry_only && entity.category() != EntityCategory::Infantry {
+                    continue;
+                }
+                let Some((obj, cell)) =
+                    visible_hostile_in_radius(ctx, entity, center, GUARD_RADIUS_CELLS)
+                else {
+                    continue;
+                };
+                let weight = i64::from(obj.cost.max(obj.strength).max(100));
+                enemies.push((entity.stable_id(), cell, weight));
+            }
         }
-        if infantry_only && entity.category() != EntityCategory::Infantry {
-            continue;
-        }
-        let Some((obj, cell)) = visible_hostile_in_radius(ctx, entity, center, GUARD_RADIUS_CELLS)
-        else {
-            continue;
-        };
-        let weight = i64::from(obj.cost.max(obj.strength).max(100));
-        enemies.push((entity.stable_id(), cell, weight));
     }
 
     if enemies.is_empty() {
