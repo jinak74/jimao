@@ -21,6 +21,7 @@ use crate::app::input::commands::{
 use crate::app::input::dispatch::selected_stable_ids_in_order;
 use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::state::MatchState;
+use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
 use crate::sim::command::{Command, CommandEnvelope};
@@ -587,10 +588,15 @@ impl GuardZoneState {
         owner: InternedId,
     ) {
         self.seen_owned_units.clear();
-        for entity in sim.entities().values() {
-            let id = entity.stable_id();
-            if guard_unit_alive(sim, control, rules, id, owner).is_some() {
-                self.seen_owned_units.insert(id);
+        for category in [
+            EntityCategory::Infantry,
+            EntityCategory::Unit,
+            EntityCategory::Aircraft,
+        ] {
+            for &id in sim.entities().owned_ids(owner, category) {
+                if guard_unit_alive(sim, control, rules, id, owner).is_some() {
+                    self.seen_owned_units.insert(id);
+                }
             }
         }
         self.seen_initialized = true;
@@ -646,8 +652,12 @@ impl GuardZoneState {
             .retain(|&id| sim.entities().get(id).is_some_and(|e| e.is_alive()));
 
         let mut newly_enrolled: Vec<GuardAssignment> = Vec::new();
-        for entity in sim.entities().values() {
-            let id = entity.stable_id();
+        for category in [
+            EntityCategory::Infantry,
+            EntityCategory::Unit,
+            EntityCategory::Aircraft,
+        ] {
+            for &id in sim.entities().owned_ids(owner, category) {
             if self.seen_owned_units.contains(&id) {
                 continue;
             }
@@ -684,6 +694,7 @@ impl GuardZoneState {
                     assignment_for(sim, control, rules, owner, id, center, now)
             {
                 newly_enrolled.push(assignment);
+            }
             }
         }
 
