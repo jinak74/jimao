@@ -440,7 +440,7 @@ pub(super) fn has_any_in_range_enemy(
     false
 }
 
-fn offset_cell(base: (u16, u16), dx: i64, dy: i64) -> Option<(u16, u16)> {
+pub(super) fn offset_cell(base: (u16, u16), dx: i64, dy: i64) -> Option<(u16, u16)> {
     let x = i64::from(base.0).checked_add(dx)?;
     let y = i64::from(base.1).checked_add(dy)?;
     Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
