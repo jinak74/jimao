@@ -521,23 +521,39 @@ pub(crate) fn rebuild_house_spatial_threat(
     owner: InternedId,
     rules: &RuleSet,
 ) {
-    let Some(house) = houses.get(&owner) else {
-        return;
+    let controlled = match houses.get(&owner) {
+        Some(house) => house.is_controlled_by_human(session.rule_policy()),
+        None => return,
     };
-    let controlled = house.is_controlled_by_human(session.rule_policy());
-    let contributions = spatial_threat_contributions(
-        entities, interner, alliances, terrain, owner, controlled, rules,
-    );
-    let house = houses.get_mut(&owner).unwrap();
-    house.clear_spatial_threat();
-    for (cell, value) in contributions {
-        house
-            .adjust_spatial_threat(cell, value, rules.ares_form())
-            .expect("native diplomacy rebuild requires an addressable House kernel");
+    thread_local! {
+        static CONTRIBUTIONS: std::cell::RefCell<Vec<((i16, i16), i32)>> =
+            std::cell::RefCell::new(Vec::new());
     }
+    CONTRIBUTIONS.with(|slot| {
+        let mut contributions = slot.borrow_mut();
+        contributions.clear();
+        collect_spatial_threat_contributions(
+            &mut contributions,
+            entities,
+            interner,
+            alliances,
+            terrain,
+            owner,
+            controlled,
+            rules,
+        );
+        let house = houses.get_mut(&owner).unwrap();
+        house.clear_spatial_threat();
+        for &(cell, value) in contributions.iter() {
+            house
+                .adjust_spatial_threat(cell, value, rules.ares_form())
+                .expect("native diplomacy rebuild requires an addressable House kernel");
+        }
+    });
 }
 
-fn spatial_threat_contributions(
+fn collect_spatial_threat_contributions(
+    out: &mut Vec<((i16, i16), i32)>,
     entities: &EntityStore,
     interner: &StringInterner,
     alliances: &HouseAlliances,
@@ -545,7 +561,7 @@ fn spatial_threat_contributions(
     owner: InternedId,
     controlled: bool,
     rules: &RuleSet,
-) -> Vec<((i16, i16), i32)> {
+) {
     let contribution = |id: u64, actor: &crate::sim::game_entity::GameEntity| {
         if actor.lifecycle.in_limbo() || !actor.lifecycle.object_alive() {
             return None;
@@ -567,15 +583,17 @@ fn spatial_threat_contributions(
         };
         Some((cell, value))
     };
-    let one_by_one = || {
-        entities
-            .iter_sorted()
-            .rev()
-            .filter_map(|(id, actor)| contribution(id, actor))
-            .collect::<Vec<_>>()
+    let fill_one_by_one = |out: &mut Vec<((i16, i16), i32)>| {
+        out.extend(
+            entities
+                .iter_sorted()
+                .rev()
+                .filter_map(|(id, actor)| contribution(id, actor)),
+        );
     };
     let Some(terrain) = resolved_terrain else {
-        return one_by_one();
+        fill_one_by_one(out);
+        return;
     };
     let dummy = terrain.shared_cell_dummy();
     let read = entities.par_filter_map(|id, actor| {
@@ -583,18 +601,22 @@ fn spatial_threat_contributions(
         (found.is_some() || stamped).then_some((found, stamped))
     });
     if read.iter().any(|&(_, stamped)| stamped) {
-        return one_by_one();
+        fill_one_by_one(out);
+        return;
     }
-    let contributions: Vec<_> = read
-        .into_iter()
-        .rev()
-        .filter_map(|(found, _)| found)
-        .collect();
+    out.extend(
+        read.into_iter()
+            .rev()
+            .filter_map(|(found, _)| found),
+    );
     debug_assert!(
-        !crate::sim::touch_log::live_read_check_enabled() || contributions == one_by_one(),
+        {
+            let mut serial = Vec::new();
+            fill_one_by_one(&mut serial);
+            !crate::sim::touch_log::live_read_check_enabled() || *out == serial
+        },
         "the side-by-side threat census differs from the walk one by one"
     );
-    contributions
 }
 
 #[cfg(all(test, tests_sim_h_o))]
