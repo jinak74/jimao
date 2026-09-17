@@ -104,10 +104,8 @@ pub(crate) fn acquire_hunter_seeker_target(
     }
     let mut candidates = Vec::with_capacity(owner_budget);
 
-    for candidate in entities.values() {
-        if !allowed_owners.contains(&candidate.owner()) {
-            continue;
-        }
+    // Preserve EntityStore slot order while skipping owners outside the relation mask.
+    for candidate in entities.values_of_owners(|_, owner| allowed_owners.contains(&owner)) {
         if candidate.health.current() <= 0
             || candidate.lifecycle.in_limbo()
             || !candidate.is_object_alive()
