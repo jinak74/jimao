@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ares_weapon::AresIvanBomb;
+use crate::rules::object_type::ObjectCategory;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::rules::warhead_type::WarheadType;
@@ -18,6 +19,7 @@ use crate::sim::combat::{DeathEffects, UnderAttackEvent};
 use crate::sim::components::DriveCoord;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::ares_cell_spread_technos;
+use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
@@ -309,6 +311,71 @@ pub fn bomb_ticking_sound(entities: &EntityStore, carrier: u64) -> Option<&str> 
     entities.get(carrier)?.bomb()?.ticking_sound.as_deref()
 }
 
+#[derive(Clone, Copy)]
+struct DetectorCategoryGates {
+    infantry: bool,
+    unit: bool,
+    aircraft: bool,
+    structure: bool,
+}
+
+impl DetectorCategoryGates {
+    fn any(self) -> bool {
+        self.infantry || self.unit || self.aircraft || self.structure
+    }
+
+    fn all(self) -> bool {
+        self.infantry && self.unit && self.aircraft && self.structure
+    }
+}
+
+fn detector_category_gates(rules: &RuleSet) -> DetectorCategoryGates {
+    let mut gates = DetectorCategoryGates {
+        infantry: false,
+        unit: false,
+        aircraft: false,
+        structure: false,
+    };
+    for object in rules.all_objects() {
+        if object.bomb_sight == 0 {
+            continue;
+        }
+        match object.category {
+            ObjectCategory::Infantry => gates.infantry = true,
+            ObjectCategory::Vehicle => gates.unit = true,
+            ObjectCategory::Aircraft => gates.aircraft = true,
+            ObjectCategory::Building => gates.structure = true,
+        }
+        if gates.all() {
+            break;
+        }
+    }
+    gates
+}
+
+fn push_bomb_detector(
+    entity: &GameEntity,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    order: &[InternedId],
+    terrain: Option<&ResolvedTerrainGrid>,
+    detectors: &mut Vec<(u64, DriveCoord, i32)>,
+) {
+    if entity.lifecycle.in_limbo() || !entity.lifecycle.object_alive() {
+        return;
+    }
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
+        return;
+    };
+    if object.bomb_sight != 0 {
+        detectors.push((
+            house_bit(order, entity.owner()),
+            object_get_coords(entity, terrain),
+            object.bomb_sight.wrapping_shl(8),
+        ));
+    }
+}
+
 impl Simulation {
 
     pub(crate) fn bomb_list_update(
@@ -348,22 +415,51 @@ impl Simulation {
             return;
         }
         let order = &houses.order();
-
-        // Upper bound is the live entity count; reserve once instead of doubling.
-        let mut detectors = Vec::with_capacity(substrate.entities.len());
-        for entity in substrate.entities.values() {
-            if entity.lifecycle.in_limbo() || !entity.lifecycle.object_alive() {
-                continue;
+        let terrain = resolved_terrain.as_ref();
+        let mut detectors = Vec::new();
+        let mut push = |entity: &GameEntity| {
+            push_bomb_detector(entity, interner, rules, order, terrain, &mut detectors);
+        };
+        let gates = detector_category_gates(rules);
+        if gates.all() {
+            for entity in substrate.entities.values() {
+                push(entity);
             }
-            let Some(object) = interner.object_type(entity.type_ref(), rules) else {
-                continue;
-            };
-            if object.bomb_sight != 0 {
-                detectors.push((
-                    house_bit(order, entity.owner()),
-                    object_get_coords(entity, resolved_terrain.as_ref()),
-                    object.bomb_sight.wrapping_shl(8),
-                ));
+        } else if gates.any() {
+            if gates.infantry {
+                for index in 0..substrate.entities.infantry_registry_len() {
+                    let Some(id) = substrate.entities.infantry_registry_at(index) else {
+                        continue;
+                    };
+                    if let Some(entity) = substrate.entities.get(id) {
+                        push(entity);
+                    }
+                }
+            }
+            if gates.structure {
+                for index in 0..substrate.entities.building_registry_len() {
+                    let Some(id) = substrate.entities.building_registry_at(index) else {
+                        continue;
+                    };
+                    if let Some(entity) = substrate.entities.get(id) {
+                        push(entity);
+                    }
+                }
+            }
+            if gates.unit || gates.aircraft {
+                for index in 0..substrate.entities.foot_registry_len() {
+                    let Some(id) = substrate.entities.foot_registry_at(index) else {
+                        continue;
+                    };
+                    let Some(entity) = substrate.entities.get(id) else {
+                        continue;
+                    };
+                    match entity.category() {
+                        EntityCategory::Unit if gates.unit => push(entity),
+                        EntityCategory::Aircraft if gates.aircraft => push(entity),
+                        _ => {}
+                    }
+                }
             }
         }
         let mut refreshed = Vec::with_capacity(bombs.carriers.len());
