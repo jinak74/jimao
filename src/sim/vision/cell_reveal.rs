@@ -803,27 +803,14 @@ impl FogState {
         let vis = self
             .by_owner
             .get_or_insert_with(viewer, || OwnerVisibility::new(self.width, self.height));
-        for y in 0..crate::map::cell_index::CellGrid::for_map_size(size.0, size.1).side() {
-            for x in 0..crate::map::cell_index::CellGrid::for_map_size(size.0, size.1).side() {
-                if !crate::map::playfield::size_diamond_contains(
-                    size.0,
-                    size.1,
-                    (x as i16, y as i16),
-                ) {
-                    continue;
-                }
-                let key = vis.visibility_cell((x, y), native_cells);
-                let (state, ground, _) = vis.map_cell_parts_mut(key);
-                if *ground & (GROUND_VISIBLE | GROUND_OPEN) == GROUND_VISIBLE {
-                    state.mark_pending();
-                    if let VisibilityCell::Real(index) = key {
-                        vis.publish_knowledge(index);
-                    }
-                }
-            }
-        }
-        for y in 0..crate::map::cell_index::CellGrid::for_map_size(size.0, size.1).side() {
-            for x in 0..crate::map::cell_index::CellGrid::for_map_size(size.0, size.1).side() {
+        let side = crate::map::cell_index::CellGrid::for_map_size(size.0, size.1).side();
+        // Pass 2 consumes every diamond cell that is pending after the frontier
+        // mark, including bits set before this call. Many coordinates share one
+        // dummy record, and only the first of those aliases can take the bit.
+        let mut pending_cells = Vec::new();
+        let mut dummy_queued = false;
+        for y in 0..side {
+            for x in 0..side {
                 if !crate::map::playfield::size_diamond_contains(
                     size.0,
                     size.1,
@@ -833,34 +820,63 @@ impl FogState {
                 }
                 let cell = (x, y);
                 let key = vis.visibility_cell(cell, native_cells);
-                let before = vis.edge_inputs(key);
-                let (state, ground, _) = vis.map_cell_parts_mut(key);
-
-                if !state.take_pending() {
-                    continue;
-                }
-                let hide = *ground & GROUND_VISIBLE != 0;
-                if hide {
-                    *ground &= !(GROUND_VISIBLE | GROUND_OPEN);
-                    state.hide();
-                }
-                vis.note_edge_inputs(key, before);
-                if let VisibilityCell::Real(index) = key {
-                    if hide {
-                        vis.tracked.cleared.push(index as u32);
+                let (frontier, is_pending) = {
+                    let (state, ground, _) = vis.map_cell_parts_mut(key);
+                    let frontier = *ground & (GROUND_VISIBLE | GROUND_OPEN) == GROUND_VISIBLE;
+                    if frontier {
+                        state.mark_pending();
                     }
-                    vis.publish_knowledge(index);
+                    (frontier, state.pending())
+                };
+                if frontier {
+                    if let VisibilityCell::Real(index) = key {
+                        vis.publish_knowledge(index);
+                    }
                 }
-                if hide {
-                    for neighbor in cell_neighbors(cell) {
-                        let key = vis.visibility_cell(neighbor, native_cells);
-                        let before = vis.edge_inputs(key);
-                        let (_, ground, _) = vis.map_cell_parts_mut(key);
-                        *ground &= !GROUND_OPEN;
-                        vis.note_edge_inputs(key, before);
-                        if let VisibilityCell::Real(index) = key {
-                            vis.publish_knowledge(index);
+                let queue = match key {
+                    VisibilityCell::Dummy => {
+                        let include = is_pending && !dummy_queued;
+                        if include {
+                            dummy_queued = true;
                         }
+                        include
+                    }
+                    VisibilityCell::Real(_) => is_pending,
+                };
+                if queue {
+                    pending_cells.push(cell);
+                }
+            }
+        }
+        for cell in pending_cells {
+            let key = vis.visibility_cell(cell, native_cells);
+            let before = vis.edge_inputs(key);
+            let (state, ground, _) = vis.map_cell_parts_mut(key);
+
+            if !state.take_pending() {
+                continue;
+            }
+            let hide = *ground & GROUND_VISIBLE != 0;
+            if hide {
+                *ground &= !(GROUND_VISIBLE | GROUND_OPEN);
+                state.hide();
+            }
+            vis.note_edge_inputs(key, before);
+            if let VisibilityCell::Real(index) = key {
+                if hide {
+                    vis.tracked.cleared.push(index as u32);
+                }
+                vis.publish_knowledge(index);
+            }
+            if hide {
+                for neighbor in cell_neighbors(cell) {
+                    let key = vis.visibility_cell(neighbor, native_cells);
+                    let before = vis.edge_inputs(key);
+                    let (_, ground, _) = vis.map_cell_parts_mut(key);
+                    *ground &= !GROUND_OPEN;
+                    vis.note_edge_inputs(key, before);
+                    if let VisibilityCell::Real(index) = key {
+                        vis.publish_knowledge(index);
                     }
                 }
             }
