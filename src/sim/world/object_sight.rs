@@ -1009,7 +1009,8 @@ pub(crate) fn refresh_sight_sources(
     let _ = dirty_cells;
     #[cfg(not(any(test, feature = "test-support")))]
     let _ = alliances;
-    let frame = fog.begin_sight_frame(&*entities, path_grid_slot.as_deref());
+    let map_extent = terrain.map(|grid| (grid.width(), grid.height()));
+    let frame = fog.begin_sight_frame(&*entities, path_grid_slot.as_deref(), map_extent);
     #[cfg(any(test, feature = "test-support"))]
     if frame.sized {
         admit_sight_on_sized_fog(

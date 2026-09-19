@@ -1942,12 +1942,13 @@ impl FogState {
         &mut self,
         entities: &EntityStore,
         path_grid: Option<&PathGrid>,
+        map_extent: Option<(u16, u16)>,
     ) -> SightFrame {
 
         let (width, height) = if self.width > 0 && self.height > 0 {
             (self.width, self.height)
         } else {
-            resolve_bounds(entities, path_grid)
+            resolve_bounds(entities, path_grid, map_extent)
         };
         if width == 0 || height == 0 {
             *self = FogState::default();
@@ -2132,9 +2133,16 @@ fn source_keys(stable_id: u64) -> std::ops::RangeInclusive<(u64, InternedId)> {
     (stable_id, InternedId::default())..=(stable_id, InternedId::from_index(u32::MAX))
 }
 
-fn resolve_bounds(entities: &EntityStore, path_grid: Option<&PathGrid>) -> (u16, u16) {
+fn resolve_bounds(
+    entities: &EntityStore,
+    path_grid: Option<&PathGrid>,
+    map_extent: Option<(u16, u16)>,
+) -> (u16, u16) {
     if let Some(grid) = path_grid {
         return (grid.width(), grid.height());
+    }
+    if let Some((width, height)) = map_extent.filter(|&(width, height)| width > 0 && height > 0) {
+        return (width, height);
     }
 
     let mut max_x = 0u16;
