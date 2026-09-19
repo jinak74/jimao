@@ -1772,7 +1772,7 @@ impl FrameResume {
     fn run(
         self,
         rt: &mut crate::sim::runtime::SimRuntime,
-        due_commands: &[crate::sim::command::CommandEnvelope],
+        due_commands: Vec<crate::sim::command::CommandEnvelope>,
         tick_lane: TickLane,
         effects: &mut FrameEffects<'_>,
     ) -> Result<SimFrameOutput, crate::sim::world::FrameAdvanceError> {
@@ -1781,7 +1781,7 @@ impl FrameResume {
             Self::NetworkWait | Self::QueueHandoff => rt.resume_network_wait(effects),
             Self::NetworkLeave => rt.leave_network_wait(effects),
             Self::OutcomeWait => rt.resume_outcome_wait(effects),
-            Self::None => rt.advance_frame(due_commands, SIM_TICK_MS, tick_lane, effects),
+            Self::None => rt.advance_frame_owned(due_commands, SIM_TICK_MS, tick_lane, effects),
         }
     }
 }
@@ -2039,7 +2039,7 @@ fn advance_one_simulation_frame(
                 rt,
                 deferred,
                 &production_visits,
-                &due_commands,
+                due_commands,
                 tick_lane,
                 FrameResume::None,
             );
@@ -2091,7 +2091,7 @@ fn advance_one_simulation_frame(
             rt,
             deferred,
             &production_visits,
-            &due_commands,
+            due_commands,
             tick_lane,
             resume,
         ) {
@@ -2250,7 +2250,7 @@ fn advance_one_simulation_frame(
             }
         } else {
             let network = rt.simulation.session().game_mode().is_network();
-            match resume.run(rt, &due_commands, tick_lane, &mut effects) {
+            match resume.run(rt, due_commands, tick_lane, &mut effects) {
                 Ok(advanced) => advanced,
                 Err(error) => {
                     stop_failed_frame(&mut state.match_state.frame_stopped, network, &error);
@@ -2450,7 +2450,7 @@ fn run_deferred_tick(
     rt: &mut crate::sim::runtime::SimRuntime,
     deferred: &mut super::deferred_effects::DeferredClientEffects,
     production_visits: &[production::ProductionFactoryVisit],
-    due_commands: &[crate::sim::command::CommandEnvelope],
+    due_commands: Vec<crate::sim::command::CommandEnvelope>,
     tick_lane: TickLane,
     resume: FrameResume,
 ) -> Result<SimFrameOutput, crate::sim::world::FrameAdvanceError> {

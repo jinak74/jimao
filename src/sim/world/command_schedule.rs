@@ -1340,17 +1340,15 @@ impl Simulation {
 
     pub(super) fn admit_frame_commands(
         &mut self,
-        commands: &[CommandEnvelope],
+        commands: impl IntoIterator<Item = CommandEnvelope>,
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Vec<CommandEnvelope> {
         crate::sim::production::publish_production_changes(self, rules, effects);
+        let lockstep = self.session.execution_topology().is_lockstep();
         for command in commands {
-            if Self::command_uses_frame_ingress(
-                &command.payload,
-                self.session.execution_topology().is_lockstep(),
-            ) {
-                self.frame_command_admissions.push(command.clone());
+            if Self::command_uses_frame_ingress(&command.payload, lockstep) {
+                self.frame_command_admissions.push(command);
             } else {
                 admit_queued_command(
                     &self.session,
@@ -1358,7 +1356,7 @@ impl Simulation {
                     &self.local_commands,
                     &self.dispatch_reserved_slots,
                     &mut self.frame_command_admissions,
-                    QueuedCommand::from_envelope(command.clone()),
+                    QueuedCommand::from_envelope(command),
                     true,
                     DoListInsertion::Back,
                 );

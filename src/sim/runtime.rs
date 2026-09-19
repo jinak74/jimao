@@ -195,6 +195,22 @@ impl SimRuntime {
         self.simulation
             .advance_app_frame(commands, &self.resources.rules, tick_ms, lane, effects)
     }
+
+    pub fn advance_frame_owned(
+        &mut self,
+        commands: Vec<crate::sim::command::CommandEnvelope>,
+        tick_ms: u32,
+        lane: crate::sim::world::TickLane,
+        effects: &mut crate::sim::world::FrameEffects<'_>,
+    ) -> Result<crate::sim::world::SimFrameOutput, crate::sim::world::FrameAdvanceError> {
+        self.simulation.advance_app_frame_owned(
+            commands,
+            &self.resources.rules,
+            tick_ms,
+            lane,
+            effects,
+        )
+    }
     pub fn resume_outcome_wait(
         &mut self,
         effects: &mut crate::sim::world::FrameEffects<'_>,

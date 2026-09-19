@@ -182,9 +182,8 @@ impl<'a> FrameInputs<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
 struct LogicRequest<'a> {
-    ingress: &'a [CommandEnvelope],
+    ingress: &'a mut Vec<CommandEnvelope>,
     lane: TickLane,
     poll_triggers: bool,
 }
@@ -231,6 +230,32 @@ impl Simulation {
         poll_triggers: bool,
         effects: &mut FrameEffects<'_>,
     ) -> Result<MasterFrameOutput, FrameAdvanceError> {
+        let commands = if lane == TickLane::Ordinary {
+            commands.to_vec()
+        } else {
+            Vec::new()
+        };
+        self.advance_master_frame_from(
+            commands,
+            rules,
+            overlay_registry,
+            tick_ms,
+            lane,
+            poll_triggers,
+            effects,
+        )
+    }
+
+    pub(crate) fn advance_master_frame_from(
+        &mut self,
+        commands: Vec<CommandEnvelope>,
+        rules: &RuleSet,
+        overlay_registry: Option<&OverlayTypeRegistry>,
+        tick_ms: u32,
+        lane: TickLane,
+        poll_triggers: bool,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<MasterFrameOutput, FrameAdvanceError> {
         if self.frame_continuation.is_some() {
             return Err(FrameAdvanceError::new(
                 self.session.tick(),
@@ -270,8 +295,9 @@ impl Simulation {
             ownership_changed: false,
             bridge_state_changed: false,
         };
-        let request = LogicRequest {
-            ingress: commands,
+        let mut ingress = commands;
+        let mut request = LogicRequest {
+            ingress: &mut ingress,
             lane,
             poll_triggers,
         };
@@ -279,9 +305,9 @@ impl Simulation {
             enter_frame_step(&mut self.revision, &mut self.frame_step_trace, step);
             match frame_clock.as_mut() {
                 Some(clock) if step == FrameStep::LogicVector => clock.split_object_pass(|| {
-                    self.run_logic_step(step, &mut inputs, request, &mut frame)
+                    self.run_logic_step(step, &mut inputs, &mut request, &mut frame)
                 })?,
-                _ => self.run_logic_step(step, &mut inputs, request, &mut frame)?,
+                _ => self.run_logic_step(step, &mut inputs, &mut request, &mut frame)?,
             }
 
             if has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups) {
@@ -306,7 +332,7 @@ impl Simulation {
         &mut self,
         step: FrameStep,
         inputs: &mut FrameInputs<'_>,
-        request: LogicRequest<'_>,
+        request: &mut LogicRequest<'_>,
         frame: &mut FrameCompletion,
     ) -> Result<(), FrameAdvanceError> {
         let FrameInputs {
@@ -328,7 +354,11 @@ impl Simulation {
             }
             FrameStep::AdmitCommands => {
                 if request.lane == TickLane::Ordinary {
-                    frame.commands = self.admit_frame_commands(request.ingress, rules, effects);
+                    frame.commands = self.admit_frame_commands(
+                        std::mem::take(request.ingress),
+                        rules,
+                        effects,
+                    );
                 }
 
                 effects.before_logic(self);
@@ -1056,6 +1086,24 @@ impl Simulation {
         )
     }
 
+    pub(crate) fn advance_app_frame_owned(
+        &mut self,
+        commands: Vec<CommandEnvelope>,
+        rules: &RuleSet,
+        tick_ms: u32,
+        lane: TickLane,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        self.advance_and_collect_from(
+            commands,
+            rules,
+            Some(rules.overlay_registry()),
+            tick_ms,
+            lane,
+            effects,
+        )
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn advance_app_frame_without_overlay_types_for_test(
         &mut self,
@@ -1086,7 +1134,35 @@ impl Simulation {
             true,
             effects,
         );
+        self.finish_collected_frame(frame, effects)
+    }
 
+    fn advance_and_collect_from(
+        &mut self,
+        commands: Vec<CommandEnvelope>,
+        rules: &RuleSet,
+        overlay_registry: Option<&OverlayTypeRegistry>,
+        tick_ms: u32,
+        lane: TickLane,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        let frame = self.advance_master_frame_from(
+            commands,
+            rules,
+            overlay_registry,
+            tick_ms,
+            lane,
+            true,
+            effects,
+        );
+        self.finish_collected_frame(frame, effects)
+    }
+
+    fn finish_collected_frame(
+        &mut self,
+        frame: Result<MasterFrameOutput, FrameAdvanceError>,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<SimFrameOutput, FrameAdvanceError> {
         self.unit_voice_visit_interest.clear();
         Ok(collect_frame_output(
             &mut self.lifecycle_outputs,

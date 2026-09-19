@@ -171,7 +171,7 @@ fn network_move_flash_ingress_and_replay_do_not_touch_animation_state() {
             1
         );
         sim.admit_frame_commands(
-            &due,
+            due.iter().cloned(),
             RuleSet::empty_for_test(),
             &mut FrameEffects::default(),
         );
