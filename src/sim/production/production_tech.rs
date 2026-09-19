@@ -640,14 +640,10 @@ pub(crate) fn factory_category_for_building(object: &ObjectType) -> Option<Produ
 }
 
 pub(super) fn is_production_factory(
-    rules: &RuleSet,
-    structure_id: &str,
+    object: &ObjectType,
     category: ProductionCategory,
 ) -> bool {
-    let Some(factory_category) = rules
-        .object(structure_id)
-        .and_then(factory_category_for_building)
-    else {
+    let Some(factory_category) = factory_category_for_building(object) else {
         return false;
     };
     factory_category == category
@@ -662,12 +658,13 @@ pub fn producer_candidates_for_owner_category(
     category: ProductionCategory,
     require_matching_factory: bool,
     interner: &crate::sim::intern::StringInterner,
-) -> Vec<(u64, u16, u16, String)> {
+) -> Vec<(u64, u16, u16, InternedId)> {
     let Some(owner_id) = interner.get(owner) else {
         return Vec::new();
     };
     let owned = entities.owned_ids(owner_id, EntityCategory::Structure);
-    let mut preferred_factories: Vec<(u64, u16, u16, String)> = Vec::with_capacity(owned.len());
+    let mut preferred_factories: Vec<(u64, u16, u16, InternedId)> =
+        Vec::with_capacity(owned.len());
     for &id in owned {
         let Some(e) = entities.get(id) else {
             continue;
@@ -675,19 +672,14 @@ pub fn producer_candidates_for_owner_category(
         if e.death.is_dying() || e.lifecycle.in_limbo() || e.building_up() {
             continue;
         }
-        let type_ref_str = interner.resolve(e.type_ref());
-        let is_match = is_production_factory(rules, type_ref_str, category);
+        let type_id = e.type_ref();
+        let is_match = interner
+            .object_type(type_id, rules)
+            .is_some_and(|object| is_production_factory(object, category));
         if require_matching_factory && !is_match {
             continue;
         }
-        if !require_matching_factory || is_match {
-            preferred_factories.push((
-                e.stable_id(),
-                e.position.rx(),
-                e.position.ry(),
-                type_ref_str.to_string(),
-            ));
-        }
+        preferred_factories.push((e.stable_id(), e.position.rx(), e.position.ry(), type_id));
     }
     preferred_factories.sort_by_key(|a| a.0);
     preferred_factories
