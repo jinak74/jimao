@@ -367,6 +367,14 @@ fn ivan_orders_never_target_the_planter() {
         .type_facts
         .set_foundation_for_test("1x1".to_owned().into());
     sim.entities_mut_for_test().insert(target);
+    sim.occupancy_mut().add(
+        5,
+        10,
+        2,
+        crate::sim::movement::locomotor::MovementLayer::Ground,
+        None,
+        crate::sim::occupancy::CellListInsertion::PrependNonBuilding,
+    );
 
     let selected = actors(&[1]);
     let orders = plan_mode(&sim, &rules, &selected, SmartMode::Ivan);

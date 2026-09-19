@@ -1319,7 +1319,7 @@ impl EntityStore {
         }
     }
 
-    pub(crate) fn airborne_ids(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn airborne_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.columns().airborne.iter().map(|&(_, _, id)| id)
     }
 

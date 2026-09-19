@@ -19,8 +19,13 @@ use crate::sim::mission::MissionType;
 use crate::sim::movement::ground_pose::object_center_xy;
 use crate::sim::superweapon::invulnerability::is_invulnerable;
 use crate::sim::world::Simulation;
+use std::collections::BTreeSet;
 
 const NEAR_RANGE_CELLS: i64 = 10;
+
+/// Extra occupancy cells around the 10-cell lepton disk so a center near a
+/// cell edge, and a building center inset from its origin, is still visited.
+const IVAN_CELL_SLACK: i64 = 2;
 
 const BUNKER_RANGE_CELLS: i64 = 5;
 
@@ -261,6 +266,78 @@ fn nearby_targets(
     out
 }
 
+fn ivan_targets_near(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Vec<Target> {
+    let mut ids = BTreeSet::new();
+    let occupancy = sim.occupancy();
+    let reach = NEAR_RANGE_CELLS + IVAN_CELL_SLACK;
+    for actor in actors {
+        let Some(origin) = actor_occupancy_cell(sim, actor) else {
+            continue;
+        };
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let Some((rx, ry)) = offset_occupancy_cell(origin, dx, dy) else {
+                    continue;
+                };
+                let Some(cell) = occupancy.get(rx, ry) else {
+                    continue;
+                };
+                for occupant in &cell.occupants {
+                    ids.insert(occupant.entity_id);
+                }
+            }
+        }
+    }
+    ids.extend(sim.entities().airborne_ids());
+
+    let mut targets = Vec::new();
+    for id in ids {
+        let Some(entity) = sim.entities().get(id) else {
+            continue;
+        };
+        if !entity.is_alive() || entity.death.is_dying() {
+            continue;
+        }
+        if actors.iter().any(|actor| actor.id == id) {
+            continue;
+        }
+        if entity.bomb().is_some() {
+            continue;
+        }
+        let Some(object) = object_of(sim, entity, rules) else {
+            continue;
+        };
+        if !object.bombable {
+            continue;
+        }
+        let pos = object_center_xy(entity);
+        if actors
+            .iter()
+            .any(|actor| in_range(actor.pos, pos, NEAR_RANGE_CELLS))
+        {
+            targets.push(Target { id, pos });
+        }
+    }
+    targets
+}
+
+fn actor_occupancy_cell(sim: &Simulation, actor: &Actor) -> Option<(u16, u16)> {
+    if let Some(entity) = sim.entities().get(actor.id) {
+        return Some((entity.position.rx(), entity.position.ry()));
+    }
+    Some((lepton_cell(actor.pos[0])?, lepton_cell(actor.pos[1])?))
+}
+
+fn lepton_cell(lepton: i32) -> Option<u16> {
+    u16::try_from(lepton.div_euclid(256)).ok()
+}
+
+fn offset_occupancy_cell(origin: (u16, u16), dx: i64, dy: i64) -> Option<(u16, u16)> {
+    let x = i64::from(origin.0).checked_add(dx)?;
+    let y = i64::from(origin.1).checked_add(dy)?;
+    Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
+}
+
 fn spread(actors: &[Actor], targets: &[Target], slots: u32) -> Vec<(u64, u64)> {
     if actors.is_empty() || targets.is_empty() {
         return Vec::new();
@@ -412,34 +489,7 @@ fn plan_mode(sim: &Simulation, rules: &RuleSet, actors: &[Actor], mode: SmartMod
                 .collect()
         }
         SmartMode::Ivan => {
-
-            let mut targets: Vec<Target> = Vec::new();
-            for entity in sim.entities().values() {
-                if !entity.is_alive() || entity.death.is_dying() {
-                    continue;
-                }
-                let id = entity.stable_id();
-                if actors.iter().any(|actor| actor.id == id) {
-                    continue;
-                }
-
-                if entity.bomb().is_some() {
-                    continue;
-                }
-                let Some(object) = object_of(sim, entity, rules) else {
-                    continue;
-                };
-                if !object.bombable {
-                    continue;
-                }
-                let pos = object_center_xy(entity);
-                if actors
-                    .iter()
-                    .any(|actor| in_range(actor.pos, pos, NEAR_RANGE_CELLS))
-                {
-                    targets.push(Target { id, pos });
-                }
-            }
+            let targets = ivan_targets_near(sim, rules, actors);
             spread(actors, &targets, 1)
                 .into_iter()
 
