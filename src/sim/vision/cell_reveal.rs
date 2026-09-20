@@ -75,6 +75,12 @@ enum VisibilityCell {
     Dummy,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingFogMark {
+    pub(crate) pending: bool,
+    pub(crate) shared_dummy: bool,
+}
+
 #[derive(Clone, Copy)]
 enum MapCellLookup {
     Interior(usize),
@@ -951,14 +957,19 @@ impl FogState {
         viewer: InternedId,
         cell: (u16, u16),
         native_cells: Option<&NativeCellQuery<'_>>,
-    ) {
+    ) -> PendingFogMark {
         let vis = self
             .by_owner
             .get_or_insert_with(viewer, || OwnerVisibility::new(self.width, self.height));
         let key = vis.visibility_cell(cell, native_cells);
+        let shared_dummy = matches!(key, VisibilityCell::Dummy);
         let cache = vis.map_cell_parts_mut(key).2;
         if cache.initialized && !cache.fog_open {
             cache.pending_fog = true;
+        }
+        PendingFogMark {
+            pending: cache.pending_fog,
+            shared_dummy,
         }
     }
 

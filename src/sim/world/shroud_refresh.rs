@@ -2566,7 +2566,10 @@ pub(super) fn tick_fog_regrowth(
         return;
     }
 
+    let mut pending_cells = Vec::new();
     for &viewer in fog_viewers(&*session, &*houses, &*reveal_viewers).iter() {
+        pending_cells.clear();
+        let mut shared_dummy_queued = false;
         let mut walk = allocated_map_cells(
             playfield_bounds,
             playfield_size_height,
@@ -2587,7 +2590,17 @@ pub(super) fn tick_fog_regrowth(
                 .terrain()
                 .or(resolved_terrain.as_ref())
                 .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
-            fog.mark_pending_fog(viewer, cell, cells.as_ref());
+            let marked = fog.mark_pending_fog(viewer, cell, cells.as_ref());
+            if !marked.pending {
+                continue;
+            }
+            if marked.shared_dummy {
+                if shared_dummy_queued {
+                    continue;
+                }
+                shared_dummy_queued = true;
+            }
+            pending_cells.push(cell);
         }
         refresh_techno_shroud(
             playfield_bounds,
@@ -2613,22 +2626,7 @@ pub(super) fn tick_fog_regrowth(
             Some(viewer),
             context.reborrow(),
         );
-        let mut walk = allocated_map_cells(
-            playfield_bounds,
-            playfield_size_height,
-            &*fog,
-            resolved_terrain.as_ref(),
-            native_allocated_cell_cursor_slot,
-            &context,
-        );
-        while let Some(cell) = next_allocated_map_cell_of(
-            playfield_bounds,
-            playfield_size_height,
-            resolved_terrain.as_ref(),
-            native_allocated_cell_cursor_slot,
-            &mut walk,
-            &context,
-        ) {
+        for &cell in &pending_cells {
             let pending = {
                 let cells = context
                     .terrain()
