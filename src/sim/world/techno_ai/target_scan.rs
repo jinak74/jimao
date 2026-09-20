@@ -1326,10 +1326,12 @@ impl Simulation {
         if let Some(rng) = result.take_scenario_rng() {
             *scenario_rng = rng;
         }
-        if let Some(collected) = result.take_collected()
-            && let Some(entity) = substrate.entities.get_mut(id)
-        {
-            entity.replace_distributed_fire_candidates(collected);
+        if let Some(collected) = result.take_collected() {
+            if let Some(entity) = substrate.entities.get_mut(id) {
+                entity.replace_distributed_fire_candidates(collected);
+            } else {
+                crate::sim::game_entity::stash_spare_fire_candidates(collected);
+            }
         }
         if result.foot_wrapper_entered()
             && let Some(entity) = substrate.entities.get_mut(id)

@@ -22,7 +22,9 @@ mod emp;
 mod foot_air;
 mod pip_fill;
 mod type_conversion;
-pub(crate) use distributed_fire::DistributedFireCandidate;
+pub(crate) use distributed_fire::{
+    DistributedFireCandidate, stash_spare_fire_candidates, take_spare_fire_candidates,
+};
 pub use pip_fill::rounded_pip_quantity;
 pub(in crate::sim) use type_conversion::LiveTypeStore;
 

@@ -10,6 +10,25 @@ pub(crate) struct DistributedFireCandidate {
     pub(crate) score: i32,
 }
 
+thread_local! {
+    static SPARE_FIRE_CANDIDATES: std::cell::RefCell<Vec<DistributedFireCandidate>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn take_spare_fire_candidates() -> Vec<DistributedFireCandidate> {
+    SPARE_FIRE_CANDIDATES.with(|spare| std::mem::take(&mut *spare.borrow_mut()))
+}
+
+pub(crate) fn stash_spare_fire_candidates(mut candidates: Vec<DistributedFireCandidate>) {
+    candidates.clear();
+    SPARE_FIRE_CANDIDATES.with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if candidates.capacity() > spare.capacity() {
+            *spare = candidates;
+        }
+    });
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct DistributedFireState {
     candidates: Vec<DistributedFireCandidate>,
@@ -79,10 +98,15 @@ impl GameEntity {
 
     pub(crate) fn replace_distributed_fire_candidates(
         &mut self,
-        candidates: Vec<DistributedFireCandidate>,
+        mut candidates: Vec<DistributedFireCandidate>,
     ) {
         let _ = self.note_names();
-        self.seldom.distributed_fire.candidates = candidates;
+        {
+            let stored = &mut self.seldom.distributed_fire.candidates;
+            stored.clear();
+            stored.append(&mut candidates);
+        }
+        stash_spare_fire_candidates(candidates);
     }
 
     pub(crate) fn select_distributed_fire_target(&mut self) -> Option<Option<TargetKind>> {

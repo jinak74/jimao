@@ -1121,7 +1121,9 @@ pub(crate) fn greatest_threat(
         met_idle_disguise: state.met_idle_disguise,
     };
 
-    let mut collected = attacker_obj.distributed_fire.then(Vec::new);
+    let mut collected = attacker_obj
+        .distributed_fire
+        .then(crate::sim::game_entity::take_spare_fire_candidates);
 
     let weapon_ranges = if mask & 3 != 0
         && attacker_obj
