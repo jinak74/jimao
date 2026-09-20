@@ -323,15 +323,20 @@ impl RetainedRadarTracker {
             });
 
         if visible && !registered_after_remove {
-            let offsets = update.foundation.map_or_else(
-                || vec![(0, 0)],
-                |(width, height)| radar_foundation_brush(width, height, update.radar_scale),
-            );
-            let pixels: Vec<(i32, i32)> = offsets
-                .into_iter()
-                .map(|(x, y)| (origin.0.wrapping_add(x), origin.1.wrapping_add(y)))
-                .collect();
-            self.register(update.stable_id, &pixels, update.local_front);
+            if let Some((width, height)) = update.foundation {
+                let offsets = radar_foundation_brush(width, height, update.radar_scale);
+                let pixels: Vec<(i32, i32)> = offsets
+                    .into_iter()
+                    .map(|(x, y)| (origin.0.wrapping_add(x), origin.1.wrapping_add(y)))
+                    .collect();
+                self.register(update.stable_id, &pixels, update.local_front);
+            } else {
+                self.register_point(
+                    update.stable_id,
+                    (origin.0, origin.1),
+                    update.local_front,
+                );
+            }
         }
         if visibility.out_code != 0 && update.enemy_sensed_prefilter && update.sensor_array_warn {
             update
@@ -357,6 +362,21 @@ impl RetainedRadarTracker {
             bucket.push(entry);
         }
         true
+    }
+
+    fn register_point(&mut self, stable_id: u64, pixel: (i32, i32), local_front: bool) {
+        let entry = RadarTrackerEntry {
+            stable_id,
+            x: pixel.0,
+            y: pixel.1,
+        };
+        let inserted = self.add(entry, local_front);
+        if let Some(cache) = self.objects.get_mut(&stable_id) {
+            cache.registered = true;
+            if inserted && !cache.pixels.contains(&pixel) {
+                cache.pixels.push(pixel);
+            }
+        }
     }
 
     fn register(&mut self, stable_id: u64, pixels: &[(i32, i32)], local_front: bool) {

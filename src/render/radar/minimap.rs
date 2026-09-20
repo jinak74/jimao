@@ -670,35 +670,33 @@ impl MinimapRenderer {
                     self.compositor.refresh_terrain(queue, terrain);
                     if self.uploaded_visibility != Some(visibility) {
 
-                        let plane = local_owner.filter(|_| !full_visibility).map(|owner| {
-                            fog.by_owner()
-                                .get(&owner)
-                                .map(|plane| (plane.cells_raw(), (plane.width(), plane.height())))
-                        });
-
-                        let dummy =
-                            local_owner
-                                .zip(resolved_terrain)
-                                .is_some_and(|(owner, terrain)| {
-                                    crate::sim::vision::cell_ground_mapped(
-                                        fog,
-                                        terrain,
-                                        owner,
-                                        crate::map::cell_index::NativeCellIdentity::Dummy,
-                                    )
-                                });
-                        let shown = match &plane {
-                            None => RadarVisibility::Revealed,
-                            Some(None) => RadarVisibility::Shrouded,
-                            Some(Some((flags, size))) => RadarVisibility::Plane {
-                                flags,
-                                size: *size,
-                                dummy: if dummy {
-                                    crate::sim::vision::FLAG_REVEALED
-                                } else {
-                                    0
-                                },
-                            },
+                        let shown = if full_visibility || local_owner.is_none() {
+                            RadarVisibility::Revealed
+                        } else {
+                            match local_owner.and_then(|owner| fog.by_owner().get(&owner)) {
+                                None => RadarVisibility::Shrouded,
+                                Some(plane) => {
+                                    let dummy = local_owner.zip(resolved_terrain).is_some_and(
+                                        |(owner, terrain)| {
+                                            crate::sim::vision::cell_ground_mapped(
+                                                fog,
+                                                terrain,
+                                                owner,
+                                                crate::map::cell_index::NativeCellIdentity::Dummy,
+                                            )
+                                        },
+                                    );
+                                    RadarVisibility::Plane {
+                                        flags: plane.cells(),
+                                        size: (plane.width(), plane.height()),
+                                        dummy: if dummy {
+                                            crate::sim::vision::FLAG_REVEALED
+                                        } else {
+                                            0
+                                        },
+                                    }
+                                }
+                            }
                         };
                         self.compositor.set_visibility(device, queue, shown);
                         self.uploaded_visibility = Some(visibility);

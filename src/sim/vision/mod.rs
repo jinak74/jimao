@@ -439,6 +439,10 @@ impl OwnerVisibility {
         }
     }
 
+    pub fn cells(&self) -> &[u8] {
+        &self.cells
+    }
+
     pub fn cells_raw(&self) -> Vec<u8> {
         self.cells.to_vec()
     }
