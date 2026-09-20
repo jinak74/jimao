@@ -1009,8 +1009,15 @@ impl EntityStore {
         &'a self,
         work: impl Fn(u64, &'a GameEntity) -> R + Sync,
     ) -> Vec<R> {
-        let stored: Vec<(u64, &GameEntity)> = self.stored().collect();
-        crate::sim::parallel::map(&stored, |&(id, entity)| work(id, entity))
+        self.check_attached();
+        let cols = self.columns();
+        let overlay = self.written_overlay();
+        crate::sim::parallel::filter_map_indices(cols.ids.len(), |slot| {
+            let entity = cols.entities[slot].as_deref()?;
+            let id = cols.ids[slot];
+            let entity = overlay.map_or(entity, |overlay| overlay.entity_of(id, entity));
+            Some(work(id, entity))
+        })
     }
 
     pub fn par_filter_map<'a, R: Send>(
