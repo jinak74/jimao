@@ -17,7 +17,7 @@ use super::next_rule_set_serial;
 use super::{
     HouseCostFactors, ProjectileHandle, ResolvedDebris, ResolvedWeapon, RuleSet, TypeHandle,
     TypeWeapons, WarheadHandle, WeaponHandle, WeaponParts, native_minutes_to_frames,
-    upper_name_key,
+    with_upper_name_key,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{NAME_KEY_COPIES, TYPE_NAME_LOOKUPS};
@@ -60,7 +60,7 @@ impl RuleSet {
     }
 
     pub fn type_handle(&self, id: &str) -> Option<TypeHandle> {
-        self.object_index.get(&*upper_name_key(id)).copied()
+        with_upper_name_key(id, |key| self.object_index.get(key).copied())
     }
 
     pub(crate) fn native_techno_type_exact(&self, id: &str) -> Option<&ObjectType> {
@@ -77,10 +77,12 @@ impl RuleSet {
             return None;
         }
 
-        self.ares_techno_type_first
-            .get(&*upper_name_key(id))
-            .and_then(|&slot| self.native_techno_type_order[slot].2)
-            .map(|handle| self.object_by_handle(handle))
+        with_upper_name_key(id, |key| {
+            self.ares_techno_type_first
+                .get(key)
+                .and_then(|&slot| self.native_techno_type_order[slot].2)
+                .map(|handle| self.object_by_handle(handle))
+        })
     }
 
     pub fn serial(&self) -> u64 {
@@ -262,26 +264,28 @@ impl RuleSet {
     }
 
     pub(crate) fn task_force_member_object(&self, id: &str) -> Option<&ObjectType> {
-        let key = upper_name_key(id);
-        [
-            ObjectCategory::Infantry,
-            ObjectCategory::Vehicle,
-            ObjectCategory::Aircraft,
-        ]
-        .into_iter()
-        .find_map(|category| self.object_in_category(category, &key))
+        with_upper_name_key(id, |key| {
+            [
+                ObjectCategory::Infantry,
+                ObjectCategory::Vehicle,
+                ObjectCategory::Aircraft,
+            ]
+            .into_iter()
+            .find_map(|category| self.object_in_category(category, key))
+        })
     }
 
     pub(crate) fn ai_trigger_object(&self, id: &str) -> Option<&ObjectType> {
-        let key = upper_name_key(id);
-        [
-            ObjectCategory::Infantry,
-            ObjectCategory::Vehicle,
-            ObjectCategory::Aircraft,
-            ObjectCategory::Building,
-        ]
-        .into_iter()
-        .find_map(|category| self.object_in_category(category, &key))
+        with_upper_name_key(id, |key| {
+            [
+                ObjectCategory::Infantry,
+                ObjectCategory::Vehicle,
+                ObjectCategory::Aircraft,
+                ObjectCategory::Building,
+            ]
+            .into_iter()
+            .find_map(|category| self.object_in_category(category, key))
+        })
     }
 
     pub fn first_building_type_for_overlay(

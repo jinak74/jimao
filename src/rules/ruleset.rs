@@ -535,14 +535,13 @@ pub(crate) struct ResolvedDebris {
     types: Box<[Option<VoxelAnimTypeId>]>,
 }
 
-fn upper_name_key(id: &str) -> std::borrow::Cow<'_, str> {
-    if id.bytes().any(|byte| byte.is_ascii_lowercase()) {
-        #[cfg(any(test, feature = "test-support"))]
-        NAME_KEY_COPIES.with(|count| count.set(count.get() + 1));
-        std::borrow::Cow::Owned(id.to_ascii_uppercase())
-    } else {
-        std::borrow::Cow::Borrowed(id)
+pub(super) fn with_upper_name_key<R>(id: &str, f: impl FnOnce(&str) -> R) -> R {
+    if !id.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        return f(id);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    NAME_KEY_COPIES.with(|count| count.set(count.get() + 1));
+    crate::util::native_string::with_ascii_uppercase(id, f)
 }
 
 #[derive(Clone, Debug)]
@@ -569,7 +568,7 @@ impl<V: Copy> CategoryIndex<V> {
     }
 
     fn get(&self, category: ObjectCategory, id: &str) -> Option<V> {
-        self.array(category).get(&*upper_name_key(id)).copied()
+        with_upper_name_key(id, |key| self.array(category).get(key).copied())
     }
 
     fn contains(&self, category: ObjectCategory, id: &str) -> bool {
