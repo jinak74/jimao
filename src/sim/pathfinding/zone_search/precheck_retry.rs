@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use super::super::passability::is_passable_for_zone;
 use super::super::zone_hierarchy::{
     ZoneHierarchy, ZoneLevelGraph, ZonePrecheckExclusions, ZonePrecheckResult,
@@ -6,6 +8,7 @@ use super::super::zone_map::{ZONE_INVALID, ZoneGrid, ZoneId};
 use super::super::{SearchEntryCandidate, SearchEntryQuery, SearchFootEntry};
 use super::PathSearchFailure;
 use super::native_path_entry::live_mode_one;
+use crate::map::cell_index::NativeCellIdentity;
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
 use crate::rules::locomotor_type::MovementZone;
 use crate::sim::cell_rect::PlayfieldBounds;
@@ -46,13 +49,8 @@ pub(super) fn update_hierarchical_edges(
     let mut hierarchy_usable = true;
     for (level, route) in routes.routes().into_iter().enumerate() {
         let zone = inputs.zone_at(level, cell)?;
-        match flood_fill_reachable_zones(inputs, cell, level, zone)? {
-
-            ZoneFlood::Unreached(neighbors) => {
-                for &neighbor in neighbors.iter().rev() {
-                    exclusions.insert(level, zone, neighbor);
-                }
-            }
+        match flood_fill_reachable_zones(inputs, cell, level, zone, exclusions)? {
+            ZoneFlood::Unreached => {}
 
             ZoneFlood::Split => {
                 hierarchy_usable &=
@@ -68,7 +66,26 @@ enum ZoneFlood {
 
     Split,
 
-    Unreached(Vec<ZoneId>),
+    Unreached,
+}
+
+struct ZoneFloodScratch {
+    stack: Vec<NativeCellIdentity>,
+    reached: Vec<ZoneId>,
+}
+
+impl ZoneFloodScratch {
+    fn clear(&mut self) {
+        self.stack.clear();
+        self.reached.clear();
+    }
+}
+
+thread_local! {
+    static ZONE_FLOOD_SCRATCH: RefCell<ZoneFloodScratch> = RefCell::new(ZoneFloodScratch {
+        stack: Vec::new(),
+        reached: Vec::new(),
+    });
 }
 
 fn flood_fill_reachable_zones(
@@ -76,6 +93,28 @@ fn flood_fill_reachable_zones(
     start: (i16, i16),
     level: usize,
     zone: ZoneId,
+    exclusions: &mut ZonePrecheckExclusions,
+) -> Result<ZoneFlood, PathSearchFailure> {
+    ZONE_FLOOD_SCRATCH.with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            flood_fill_reachable_zones_in(inputs, start, level, zone, exclusions, &mut scratch)
+        } else {
+            let mut scratch = ZoneFloodScratch {
+                stack: Vec::new(),
+                reached: Vec::new(),
+            };
+            flood_fill_reachable_zones_in(inputs, start, level, zone, exclusions, &mut scratch)
+        }
+    })
+}
+
+fn flood_fill_reachable_zones_in(
+    inputs: &RetryInputs<'_>,
+    start: (i16, i16),
+    level: usize,
+    zone: ZoneId,
+    exclusions: &mut ZonePrecheckExclusions,
+    scratch: &mut ZoneFloodScratch,
 ) -> Result<ZoneFlood, PathSearchFailure> {
     let terrain = inputs.terrain;
     let side: i16 = 1 << (level + 1);
@@ -85,11 +124,11 @@ fn flood_fill_reachable_zones(
     let (x, y) = slot(start);
     visited[x][y] = true;
 
-    let mut stack = vec![terrain.native_cell_identity(start)];
-    let mut reached: Vec<ZoneId> = Vec::new();
+    scratch.clear();
+    scratch.stack.push(terrain.native_cell_identity(start));
 
     let mut last_reached = ZONE_INVALID;
-    while let Some(cell) = stack.pop() {
+    while let Some(cell) = scratch.stack.pop() {
         for (direction, &(dx, dy)) in DIRECTION_DELTAS.iter().enumerate() {
             let (x, y) = terrain.native_cell_coord(cell);
             let neighbor = terrain
@@ -114,12 +153,12 @@ fn flood_fill_reachable_zones(
                 let (x, y) = slot(coord);
                 if !visited[x][y] {
                     visited[x][y] = true;
-                    stack.push(neighbor);
+                    scratch.stack.push(neighbor);
                 }
             } else if neighbor_zone != last_reached && neighbor_zone != ZONE_INVALID {
                 last_reached = neighbor_zone;
-                if !reached.contains(&neighbor_zone) {
-                    reached.push(neighbor_zone);
+                if !scratch.reached.contains(&neighbor_zone) {
+                    scratch.reached.push(neighbor_zone);
                 }
             }
         }
@@ -143,16 +182,12 @@ fn flood_fill_reachable_zones(
         return Ok(ZoneFlood::Split);
     }
 
-    Ok(ZoneFlood::Unreached(
-        inputs
-            .level(level)?
-            .edges(zone)
-            .iter()
-            .rev()
-            .map(|edge| edge.neighbor)
-            .filter(|neighbor| !reached.contains(neighbor))
-            .collect(),
-    ))
+    for edge in inputs.level(level)?.edges(zone) {
+        if !scratch.reached.contains(&edge.neighbor) {
+            exclusions.insert(level, zone, edge.neighbor);
+        }
+    }
+    Ok(ZoneFlood::Unreached)
 }
 
 fn invalidate_zone_edge(
