@@ -688,10 +688,159 @@ impl CellOccupancy {
         self.occupants.iter().filter(|o| o.layer == layer).count()
     }
 
-    pub fn snapshot_layer(&self, layer: MovementLayer) -> Vec<u64> {
-        self.iter_layer(layer)
-            .map(|occupant| occupant.entity_id)
-            .collect()
+    pub fn snapshot_layer(&self, layer: MovementLayer) -> LayerIds {
+        let mut ids = LayerIds::new();
+        for occupant in self.iter_layer(layer) {
+            ids.push(occupant.entity_id);
+        }
+        ids
+    }
+}
+
+const LAYER_IDS_INLINE: usize = 16;
+
+/// Occupant ids copied off one cell layer. Up to 16 stay in the inline array;
+/// a fuller cell spills into `extra` and keeps every id.
+#[derive(Clone)]
+pub struct LayerIds {
+    inline: [u64; LAYER_IDS_INLINE],
+    len: u8,
+    spilled: bool,
+    extra: Vec<u64>,
+}
+
+impl LayerIds {
+    pub(crate) fn new() -> Self {
+        Self {
+            inline: [0; LAYER_IDS_INLINE],
+            len: 0,
+            spilled: false,
+            extra: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_ids(ids: impl IntoIterator<Item = u64>) -> Self {
+        let mut listed = Self::new();
+        for id in ids {
+            listed.push(id);
+        }
+        listed
+    }
+
+    pub(crate) fn push(&mut self, id: u64) {
+        if !self.spilled && (self.len as usize) < LAYER_IDS_INLINE {
+            self.inline[self.len as usize] = id;
+            self.len += 1;
+            return;
+        }
+        if !self.spilled {
+            self.extra
+                .extend_from_slice(&self.inline[..self.len as usize]);
+            self.spilled = true;
+        }
+        self.extra.push(id);
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u64] {
+        if self.spilled {
+            &self.extra
+        } else {
+            &self.inline[..self.len as usize]
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, u64> {
+        self.as_slice().iter()
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&u64) -> bool) {
+        if !self.spilled {
+            let mut write = 0usize;
+            for read in 0..self.len as usize {
+                if keep(&self.inline[read]) {
+                    self.inline[write] = self.inline[read];
+                    write += 1;
+                }
+            }
+            self.len = write as u8;
+            return;
+        }
+        self.extra.retain(|id| keep(id));
+    }
+}
+
+impl std::fmt::Debug for LayerIds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl PartialEq for LayerIds {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for LayerIds {}
+
+impl PartialEq<Vec<u64>> for LayerIds {
+    fn eq(&self, other: &Vec<u64>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<LayerIds> for Vec<u64> {
+    fn eq(&self, other: &LayerIds) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<[u64; N]> for LayerIds {
+    fn eq(&self, other: &[u64; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl IntoIterator for LayerIds {
+    type Item = u64;
+    type IntoIter = LayerIdsIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        LayerIdsIter {
+            inline: self.inline,
+            len: self.len,
+            index: 0,
+            extra: self.extra.into_iter(),
+            spilled: self.spilled,
+        }
+    }
+}
+
+pub struct LayerIdsIter {
+    inline: [u64; LAYER_IDS_INLINE],
+    len: u8,
+    index: u8,
+    extra: std::vec::IntoIter<u64>,
+    spilled: bool,
+}
+
+impl Iterator for LayerIdsIter {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.spilled {
+            return self.extra.next();
+        }
+        if self.index >= self.len {
+            return None;
+        }
+        let id = self.inline[self.index as usize];
+        self.index += 1;
+        Some(id)
     }
 }
 
@@ -849,27 +998,155 @@ impl OccupancyGrid {
 impl GameEntity {
 
     pub fn footprint_contains_cell(&self, cell: (u16, u16)) -> bool {
-        entity_occupancy_cells(self).contains(&cell)
+        if self.category() != EntityCategory::Structure {
+            return self.position.rx() == cell.0 && self.position.ry() == cell.1;
+        }
+        let dx = i32::from(cell.0) - i32::from(self.position.rx());
+        let dy = i32::from(cell.1) - i32::from(self.position.ry());
+        let (Ok(dx), Ok(dy)) = (i16::try_from(dx), i16::try_from(dy)) else {
+            return false;
+        };
+        self.seldom
+            .type_facts
+            .foundation()
+            .contains_cell_offset((dx, dy))
     }
 }
 
-pub(crate) fn entity_occupancy_cells(entity: &GameEntity) -> Vec<(u16, u16)> {
-    if entity.category() != EntityCategory::Structure {
-        return vec![(entity.position.rx(), entity.position.ry())];
+const FOOTPRINT_INLINE: usize = 24;
+
+/// Cells a techno occupies. Stock foundations are at most 6×4, so they and
+/// every non-structure stay in `inline`. A larger custom foundation spills.
+#[derive(Clone)]
+pub(crate) struct OccupancyCells {
+    inline: [(u16, u16); FOOTPRINT_INLINE],
+    len: u8,
+    spilled: bool,
+    extra: Vec<(u16, u16)>,
+}
+
+impl Default for OccupancyCells {
+    fn default() -> Self {
+        Self::empty()
     }
-    entity
-        .seldom
-        .type_facts
-        .foundation()
-        .cell_offsets()
-        .into_iter()
-        .filter_map(|(dx, dy)| {
-            Some((
-                entity.position.rx().checked_add_signed(dx)?,
-                entity.position.ry().checked_add_signed(dy)?,
-            ))
-        })
-        .collect()
+}
+
+impl OccupancyCells {
+    pub(crate) fn empty() -> Self {
+        Self {
+            inline: [(0, 0); FOOTPRINT_INLINE],
+            len: 0,
+            spilled: false,
+            extra: Vec::new(),
+        }
+    }
+
+    pub(crate) fn one(cell: (u16, u16)) -> Self {
+        let mut cells = Self::empty();
+        cells.push(cell);
+        cells
+    }
+
+    fn push(&mut self, cell: (u16, u16)) {
+        if !self.spilled && (self.len as usize) < FOOTPRINT_INLINE {
+            self.inline[self.len as usize] = cell;
+            self.len += 1;
+            return;
+        }
+        if !self.spilled {
+            self.extra
+                .extend_from_slice(&self.inline[..self.len as usize]);
+            self.spilled = true;
+        }
+        self.extra.push(cell);
+    }
+
+    pub(crate) fn as_slice(&self) -> &[(u16, u16)] {
+        if self.spilled {
+            &self.extra
+        } else {
+            &self.inline[..self.len as usize]
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, (u16, u16)> {
+        self.as_slice().iter()
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<(u16, u16)> {
+        if self.spilled {
+            self.extra
+        } else {
+            self.inline[..self.len as usize].to_vec()
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a OccupancyCells {
+    type Item = &'a (u16, u16);
+    type IntoIter = std::slice::Iter<'a, (u16, u16)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl IntoIterator for OccupancyCells {
+    type Item = (u16, u16);
+    type IntoIter = OccupancyCellsIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        OccupancyCellsIter {
+            inline: self.inline,
+            len: self.len,
+            index: 0,
+            extra: self.extra.into_iter(),
+            spilled: self.spilled,
+        }
+    }
+}
+
+pub(crate) struct OccupancyCellsIter {
+    inline: [(u16, u16); FOOTPRINT_INLINE],
+    len: u8,
+    index: u8,
+    extra: std::vec::IntoIter<(u16, u16)>,
+    spilled: bool,
+}
+
+impl Iterator for OccupancyCellsIter {
+    type Item = (u16, u16);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.spilled {
+            return self.extra.next();
+        }
+        if self.index >= self.len {
+            return None;
+        }
+        let cell = self.inline[self.index as usize];
+        self.index += 1;
+        Some(cell)
+    }
+}
+
+pub(crate) fn entity_occupancy_cells(entity: &GameEntity) -> OccupancyCells {
+    if entity.category() != EntityCategory::Structure {
+        return OccupancyCells::one((entity.position.rx(), entity.position.ry()));
+    }
+    let mut cells = OccupancyCells::empty();
+    let rx = entity.position.rx();
+    let ry = entity.position.ry();
+    for (dx, dy) in entity.seldom.type_facts.foundation().cell_offsets() {
+        if let (Some(x), Some(y)) = (rx.checked_add_signed(dx), ry.checked_add_signed(dy)) {
+            cells.push((x, y));
+        }
+    }
+    cells
 }
 
 impl OccupancyGrid {

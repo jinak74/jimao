@@ -22,6 +22,7 @@ use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::movement::foot_coordinate::foot_navigation_coordinate;
 use crate::sim::movement::scatter_cell::foot_scatter_neighbor;
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::occupancy::LayerIds;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
@@ -152,7 +153,7 @@ pub(super) fn scatter_dispatch_allowed(
 }
 
 pub(super) fn retain_scatter_admitted(
-    occupants: &mut Vec<u64>,
+    occupants: &mut LayerIds,
     no_kidding: bool,
     rules: &RuleSet,
     entities: &EntityStore,
@@ -581,7 +582,7 @@ pub(crate) fn scatter_cell_objects(
 ) {
     let mut admitted = occupancy
         .get(cell.0, cell.1)
-        .map_or_else(Vec::new, |occ| occ.snapshot_layer(layer));
+        .map_or_else(LayerIds::new, |occ| occ.snapshot_layer(layer));
     retain_scatter_admitted(
         &mut admitted,
         flags.no_kidding,

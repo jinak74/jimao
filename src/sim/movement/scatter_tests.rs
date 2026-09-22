@@ -255,7 +255,7 @@ fn unforced_walk_reads_house_iq_ability_elite_and_player_scatter() {
                 houses: &crate::sim::houses::Houses,
                 rules: &RuleSet,
                 cell: &[u64]| {
-        let mut admitted = cell.to_vec();
+        let mut admitted = crate::sim::occupancy::LayerIds::from_ids(cell.iter().copied());
         retain_scatter_admitted(&mut admitted, false, rules, entities, houses, &interner);
         admitted
     };

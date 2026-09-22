@@ -391,7 +391,7 @@ fn finish_building_put(
         bridge_state,
         overlays,
         context.rules(),
-        &cells,
+        cells.as_slice(),
     );
 
     reposition_building_anim_slots(
@@ -440,7 +440,7 @@ fn finish_building_put(
 }
 
 struct BuildingPut {
-    cells: Vec<(u16, u16)>,
+    cells: crate::sim::occupancy::OccupancyCells,
     layer: Option<crate::sim::movement::locomotor::MovementLayer>,
     insertion: CellListInsertion,
     foundation: crate::rules::foundation::Foundation,
@@ -877,7 +877,7 @@ pub(crate) fn unmark_entity_remove(
         bridge_state,
         overlay_grid.as_ref(),
         context.rules(),
-        &cells,
+        cells.as_slice(),
     );
     true
 }

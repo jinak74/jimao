@@ -633,7 +633,9 @@ impl Simulation {
                     .occupancy
                     .get(actor.position.rx(), actor.position.ry())
             })
-            .map_or_else(Vec::new, |cell| cell.snapshot_layer(MovementLayer::Ground));
+            .map_or_else(crate::sim::occupancy::LayerIds::new, |cell| {
+                cell.snapshot_layer(MovementLayer::Ground)
+            });
         let mut bridge_state_changed = false;
         for blocker in occupants {
             if self

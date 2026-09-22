@@ -181,7 +181,7 @@ pub(super) fn freeze_building_in_fog(
     for anim in slots.into_iter().flatten() {
         fog.set_object_fogged(viewer, anim, true);
     }
-    fog.insert_frozen_building(viewer, id, footprint, drawing);
+    fog.insert_frozen_building(viewer, id, footprint.into_vec(), drawing);
 }
 
 pub(crate) fn clean_fog(

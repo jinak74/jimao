@@ -544,11 +544,11 @@ pub(crate) fn debug_assert_lifecycle_consistent(
             if crate::sim::occupancy::cell_list_layer_for_entity(entity, terrain).is_some() {
                 crate::sim::occupancy::entity_occupancy_cells(entity)
             } else {
-                Vec::new()
+                crate::sim::occupancy::OccupancyCells::empty()
             }
         } else {
             foot_mark_cell(entities, terrain, entity.stable_id())
-                .map(|(cell, _)| vec![cell])
+                .map(|(cell, _)| crate::sim::occupancy::OccupancyCells::one(cell))
                 .unwrap_or_default()
         };
         for (rx, ry) in listed {

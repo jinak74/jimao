@@ -264,7 +264,9 @@ fn assert_planes(
             .substrate
             .occupancy
             .get(cell.0, cell.1)
-            .map_or_else(Vec::new, |list| list.snapshot_layer(layer));
+            .map_or_else(crate::sim::occupancy::LayerIds::new, |list| {
+                list.snapshot_layer(layer)
+            });
         let expected = if lists[index].as_str().unwrap() == "0x0" {
             Vec::new()
         } else {

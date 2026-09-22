@@ -670,7 +670,9 @@ fn assert_world_boundary(
                     .substrate
                     .occupancy
                     .get(x, y)
-                    .map_or_else(Vec::new, |members| members.snapshot_layer(layer))
+                    .map_or_else(crate::sim::occupancy::LayerIds::new, |members| {
+                        members.snapshot_layer(layer)
+                    })
                     .into_iter()
                     .map(|id| owner_name(id, actor, foreign))
                     .collect();
