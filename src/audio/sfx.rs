@@ -764,9 +764,88 @@ impl LoadedPlayback {
     }
 }
 
+struct EventSlots<T> {
+    slots: Vec<Option<T>>,
+}
+
+impl<T> EventSlots<T> {
+    fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn get(&self, id: &EventId) -> Option<&T> {
+        self.slots.get(id.0 as usize)?.as_ref()
+    }
+
+    fn get_mut(&mut self, id: &EventId) -> Option<&mut T> {
+        self.slots.get_mut(id.0 as usize)?.as_mut()
+    }
+
+    fn insert(&mut self, id: EventId, value: T) -> Option<T> {
+        let index = id.0 as usize;
+        if index >= self.slots.len() {
+            self.slots.resize_with(index + 1, || None);
+        }
+        self.slots[index].replace(value)
+    }
+
+    fn remove(&mut self, id: &EventId) -> Option<T> {
+        self.slots.get_mut(id.0 as usize)?.take()
+    }
+
+    fn clear(&mut self) {
+        for slot in &mut self.slots {
+            slot.take();
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (EventId, &T)> + '_ {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            slot.as_ref()
+                .map(|value| (EventId(index as u32), value))
+        })
+    }
+
+    fn keys(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.iter().map(|(event, _)| event)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &T> + '_ {
+        self.slots.iter().filter_map(Option::as_ref)
+    }
+
+    fn copy_keys_into(&self, into: &mut Vec<EventId>) {
+        into.clear();
+        into.extend(self.keys());
+    }
+
+    fn for_each_taken(&mut self, mut visit: impl FnMut(T)) {
+        for slot in &mut self.slots {
+            if let Some(value) = slot.take() {
+                visit(value);
+            }
+        }
+    }
+}
+
+impl<T> Default for EventSlots<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn remember_empty_outputs(live: &EventSlots<LiveSfxOutput>, finished: &mut Vec<EventId>) {
+    finished.clear();
+    for (event, output) in live.iter() {
+        if output.player.empty() {
+            finished.push(event);
+        }
+    }
+}
+
 struct PendingSampleService<'a> {
-    pending: &'a mut BTreeMap<EventId, PendingPlayback>,
-    live: &'a BTreeMap<EventId, LiveSfxOutput>,
+    pending: &'a mut EventSlots<PendingPlayback>,
+    live: &'a EventSlots<LiveSfxOutput>,
 
     scales: SfxOutputScales,
     registry: &'a SoundRegistry,
@@ -902,9 +981,11 @@ pub struct SfxPlayer {
     coordinate_requests: Vec<CoordinateSoundRequest>,
     next_coordinate_request: u64,
 
-    pending: BTreeMap<EventId, PendingPlayback>,
+    pending: EventSlots<PendingPlayback>,
 
-    live: BTreeMap<EventId, LiveSfxOutput>,
+    live: EventSlots<LiveSfxOutput>,
+
+    finished_ids: Vec<EventId>,
 
     clips: ClipCache,
 
@@ -1042,8 +1123,9 @@ impl SfxPlayer {
             arbiter: SoundArbiter::new(0),
             coordinate_requests: Vec::with_capacity(MAX_COORDINATE_REQUESTS),
             next_coordinate_request: 1,
-            pending: BTreeMap::new(),
-            live: BTreeMap::new(),
+            pending: EventSlots::new(),
+            live: EventSlots::new(),
+            finished_ids: Vec::new(),
             clips: ClipCache::default(),
             pcm_observer: None,
             now_ms: 0,
@@ -2016,13 +2098,9 @@ impl SfxPlayer {
     }
 
     fn report_finished_outputs(&mut self) {
-        let finished: Vec<EventId> = self
-            .live
-            .iter()
-            .filter(|(_, output)| output.player.empty())
-            .map(|(event, _)| *event)
-            .collect();
-        for event in finished {
+        remember_empty_outputs(&self.live, &mut self.finished_ids);
+        for index in 0..self.finished_ids.len() {
+            let event = self.finished_ids[index];
             let Some(token) = self.output_token(event) else {
                 continue;
             };
@@ -2226,16 +2304,18 @@ impl SfxPlayer {
     }
 
     pub(crate) fn clear_sound_pool(&mut self) {
-        for event in self.live.keys().copied().collect::<Vec<_>>() {
+        self.live.copy_keys_into(&mut self.finished_ids);
+        for index in 0..self.finished_ids.len() {
+            let event = self.finished_ids[index];
             let token = self.output_token(event);
             if let (Some(observer), Some(token)) = (&mut self.pcm_observer, token) {
                 observer.action(token, "stopped", self.now_ms);
             }
         }
-        for (_, output) in std::mem::take(&mut self.live) {
-            output.stop();
-        }
-        for event in self.pending.keys().copied().collect::<Vec<_>>() {
+        self.live.for_each_taken(|output| output.stop());
+        self.pending.copy_keys_into(&mut self.finished_ids);
+        for index in 0..self.finished_ids.len() {
+            let event = self.finished_ids[index];
             let token = self.output_token(event);
             if let (Some(observer), Some(token)) = (&mut self.pcm_observer, token) {
                 observer.action(token, "stopped", self.now_ms);
