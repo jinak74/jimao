@@ -31,7 +31,7 @@ impl AnimDemand {
         };
         let match_types = sim_match_object_types(sim, rules);
         deploy_targets.retain(|target| {
-            match_types.contains(&target.to_ascii_uppercase())
+            crate::util::native_string::contains_ascii_upper(target, &match_types)
                 || !building_drawn_from_pictures(rules, target)
         });
         Self {
@@ -203,7 +203,7 @@ pub(crate) fn deferred_anims(
     let mut inside: HashSet<String> = HashSet::new();
     for object in rules.all_objects() {
         let names = object_anim_names(rules, object);
-        if match_types.contains(&object.id.to_ascii_uppercase()) {
+        if crate::util::native_string::contains_ascii_upper(&object.id, match_types) {
             inside.extend(names);
         } else {
             outside.extend(names);

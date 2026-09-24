@@ -549,7 +549,7 @@ pub(crate) fn prepare_sprite_atlas(
             )
         };
         let required_cell_drawer = *kind == ShpImageKind::Animation
-            && cell_drawer_type_ids.contains(&name.to_ascii_uppercase());
+            && crate::util::native_string::contains_ascii_upper(name, cell_drawer_type_ids);
 
         let picture = art.is_some_and(|art| art.declares_picture(name));
         let found = if picture && *kind == ShpImageKind::Animation {
@@ -748,7 +748,10 @@ pub(crate) fn prepare_sprite_atlas(
             let mut global = key.clone();
             global.house_color = HouseColorIndex(0);
             contextual.push(global.clone());
-            if cell_drawer_type_ids.contains(&key.type_id.to_ascii_uppercase()) {
+            if crate::util::native_string::contains_ascii_upper(
+                key.type_id.as_str(),
+                cell_drawer_type_ids,
+            ) {
                 global.palette_context = ShpPaletteContext::AnimCell;
                 contextual.push(global);
             }
@@ -771,7 +774,7 @@ pub(crate) fn prepare_sprite_atlas(
         .filter(|key| !resolved(key))
         .cloned()
         .collect();
-    new_keys.sort_unstable_by(|a, b| sprite_key_order(a).cmp(&sprite_key_order(b)));
+    new_keys.sort_unstable_by(sprite_key_cmp);
 
     let key_pictures: Vec<Option<PictureSource>> =
         picture_routes.as_ref().map_or_else(Vec::new, |routes| {
@@ -1120,7 +1123,10 @@ pub(crate) fn prepare_sprite_atlas(
             });
         raster.keys.push(ShpRasterKey {
             infantry: shp_key_is_infantry(&key, rules),
-            required: cell_drawer_type_ids.contains(&key.type_id.to_ascii_uppercase()),
+            required: crate::util::native_string::contains_ascii_upper(
+                key.type_id.as_str(),
+                cell_drawer_type_ids,
+            ),
             source: raster.sources.len() - 1,
             palette,
             key,

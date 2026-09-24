@@ -1747,7 +1747,7 @@ pub(crate) fn sprite_palette_choice(
     effect_type_ids: &HashSet<String>,
     cell_drawer_type_ids: &HashSet<String>,
 ) -> SpritePaletteChoice {
-    if cell_drawer_type_ids.contains(&type_id.to_ascii_uppercase()) {
+    if crate::util::native_string::contains_ascii_upper(type_id, cell_drawer_type_ids) {
         return SpritePaletteChoice::CellIso;
     }
     let alt_palette = art
@@ -2240,15 +2240,19 @@ fn insert_new_object_keys(
     sources
 }
 
-fn sprite_key_order(key: &ShpSpriteKey) -> (&str, ShpImageKind, ShpPaletteContext, u8, u16, u8) {
-    (
-        key.type_id.as_str(),
-        key.palette_context.image_kind(),
-        key.palette_context,
-        key.house_color.0,
-        key.frame,
-        key.facing,
-    )
+fn sprite_key_cmp(left: &ShpSpriteKey, right: &ShpSpriteKey) -> std::cmp::Ordering {
+    left.type_id
+        .as_str()
+        .cmp(right.type_id.as_str())
+        .then_with(|| {
+            left.palette_context
+                .image_kind()
+                .cmp(&right.palette_context.image_kind())
+        })
+        .then_with(|| left.palette_context.cmp(&right.palette_context))
+        .then_with(|| left.house_color.0.cmp(&right.house_color.0))
+        .then_with(|| left.frame.cmp(&right.frame))
+        .then_with(|| left.facing.cmp(&right.facing))
 }
 
 fn projectile_shp_candidates(
