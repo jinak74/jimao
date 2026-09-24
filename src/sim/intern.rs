@@ -283,7 +283,9 @@ impl StringInterner {
     pub(crate) fn fold_names(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         for name in self.to_str.iter() {
-            name.to_ascii_uppercase().hash(hasher);
+            // Same bytes as `to_ascii_uppercase`, hashed in place so a state
+            // hash does not allocate one String per interned name.
+            with_ascii_uppercase(name, |key| key.hash(hasher));
         }
     }
 }

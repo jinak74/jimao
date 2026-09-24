@@ -37,7 +37,7 @@ pub fn with_ascii_uppercase<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
     if !text.bytes().any(|byte| byte.is_ascii_lowercase()) {
         return f(text);
     }
-    let mut buffer = [0u8; 64];
+    let mut buffer = [0u8; 192];
     match buffer.get_mut(..text.len()) {
         Some(key) => {
             key.copy_from_slice(text.as_bytes());
@@ -47,6 +47,10 @@ pub fn with_ascii_uppercase<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
 
         None => f(&text.to_ascii_uppercase()),
     }
+}
+
+pub fn contains_ascii_upper(text: &str, set: &std::collections::HashSet<String>) -> bool {
+    with_ascii_uppercase(text, |key| set.contains(key))
 }
 
 #[cfg(windows)]
