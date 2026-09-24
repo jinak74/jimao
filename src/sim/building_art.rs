@@ -730,36 +730,74 @@ impl Simulation {
     }
 }
 
-fn building_anim_config(
+enum BuildingAnimConfigRef<'a> {
+    Borrowed(&'a BuildingAnimConfig),
+    Owned(BuildingAnimConfig),
+}
+
+impl<'a> std::ops::Deref for BuildingAnimConfigRef<'a> {
+    type Target = BuildingAnimConfig;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(config) => config,
+            Self::Owned(config) => config,
+        }
+    }
+}
+
+fn owned_anim_config(
+    mut config: BuildingAnimConfig,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    type_ref: crate::sim::intern::InternedId,
+    slot: u8,
+) -> BuildingAnimConfigRef<'static> {
+    if let Some(normal_name) = building_upgrade_art_names.name(type_ref, slot) {
+        config.anim_type = normal_name.to_owned();
+    }
+    BuildingAnimConfigRef::Owned(config)
+}
+
+fn building_anim_config<'a>(
     entities: &EntityStore,
     interner: &StringInterner,
     building_upgrade_art_names: &BuildingUpgradeArtNames,
     id: u64,
     slot: u8,
-    rules: &RuleSet,
-) -> Option<BuildingAnimConfig> {
+    rules: &'a RuleSet,
+) -> Option<BuildingAnimConfigRef<'a>> {
     let entity = entities.get(id)?;
-    let name = interner.resolve(entity.type_ref());
+    let type_ref = entity.type_ref();
+    let name = interner.resolve(type_ref);
     let object = rules.object(name)?;
-    let mut config = if let Some(record) = object.building_upgrade().power_up_art(slot) {
-
-        rules.art().building_power_up_config(slot, record)
-    } else if slot == 9 {
-
-        crate::rules::art_data::building_turret_anim_config(object)
-    } else {
-        rules
-            .art()
-            .resolve_metadata_entry(name, &object.image)?
-            .building_anims
-            .iter()
-            .find(|config| config.native_slot == slot)
-            .cloned()?
-    };
-    if let Some(normal_name) = building_upgrade_art_names.name(entity.type_ref(), slot) {
-        config.anim_type = normal_name.to_owned();
+    if let Some(record) = object.building_upgrade().power_up_art(slot) {
+        return Some(owned_anim_config(
+            rules.art().building_power_up_config(slot, record),
+            building_upgrade_art_names,
+            type_ref,
+            slot,
+        ));
     }
-    Some(config)
+    if slot == 9 {
+        return Some(owned_anim_config(
+            crate::rules::art_data::building_turret_anim_config(object),
+            building_upgrade_art_names,
+            type_ref,
+            slot,
+        ));
+    }
+    let config = rules
+        .art()
+        .resolve_metadata_entry(name, &object.image)?
+        .building_anims
+        .iter()
+        .find(|config| config.native_slot == slot)?;
+    if let Some(normal_name) = building_upgrade_art_names.name(type_ref, slot) {
+        let mut owned = config.clone();
+        owned.anim_type = normal_name.to_owned();
+        return Some(BuildingAnimConfigRef::Owned(owned));
+    }
+    Some(BuildingAnimConfigRef::Borrowed(config))
 }
 
 pub(crate) fn restore_building_art_after_power_up(
@@ -895,18 +933,17 @@ pub(crate) fn set_building_damage_state(
     damaged: bool,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get_mut(id) else {
-        return;
+    let occupied = {
+        let Some(entity) = substrate.entities.get_mut(id) else {
+            return;
+        };
+        if !entity.building_art.set_damage_state(damaged) {
+            return;
+        }
+        entity.building_art.anim_slots
     };
-    if !entity.building_art.set_damage_state(damaged) {
-        return;
-    }
     for slot in 0..21 {
-        if substrate
-            .entities
-            .get(id)
-            .is_some_and(|e| e.building_art.anim_slots[slot].is_some())
-        {
+        if occupied[slot].is_some() {
             set_building_anim_slot(
                 object_placement_scope_depth,
                 substrate,
@@ -1637,7 +1674,7 @@ fn allocate_building_anim_slot(
                 slot,
                 rules,
             )?;
-            &fetched
+            &*fetched
         }
     };
 
