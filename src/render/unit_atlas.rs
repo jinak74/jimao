@@ -811,14 +811,14 @@ pub(crate) use crate::rules::voxel_frame_catalog::{
     detect_hva_frame_count, seed_layers_for, unit_atlas_variants,
 };
 
-fn insert_unit_layer_keys(
-    needed: &mut HashSet<UnitSpriteKey>,
+fn visit_unit_layer_keys(
     type_id: &str,
     layer: VxlLayer,
     turret_index: i32,
     num_frames: u32,
     is_ground_vehicle: bool,
     barrel_pitches: &[i8],
+    mut visit: impl FnMut(UnitSpriteKey),
 ) {
     let (step, buckets) = facing_config_for_layer(layer);
     let slope_range = if is_ground_vehicle { 0..=16 } else { 0..=0 };
@@ -832,7 +832,7 @@ fn insert_unit_layer_keys(
         for frame in 0..num_frames {
             for slope_type in slope_range.clone() {
                 for &barrel_pitch in pitches {
-                    needed.insert(UnitSpriteKey {
+                    visit(UnitSpriteKey {
                         type_id: type_id.into(),
                         turret_index,
                         facing,
@@ -845,6 +845,28 @@ fn insert_unit_layer_keys(
             }
         }
     }
+}
+
+fn insert_unit_layer_keys(
+    needed: &mut HashSet<UnitSpriteKey>,
+    type_id: &str,
+    layer: VxlLayer,
+    turret_index: i32,
+    num_frames: u32,
+    is_ground_vehicle: bool,
+    barrel_pitches: &[i8],
+) {
+    visit_unit_layer_keys(
+        type_id,
+        layer,
+        turret_index,
+        num_frames,
+        is_ground_vehicle,
+        barrel_pitches,
+        |key| {
+            needed.insert(key);
+        },
+    );
 }
 
 pub(crate) fn unit_barrel_pitches(fire_angle: i32) -> Vec<i8> {
@@ -903,9 +925,8 @@ fn seed_unit_variant_keys(
     }
 
     if is_ground_vehicle || shadow.is_some_and(|shadow| shadow.aircraft || shadow.jumpjet) {
-        let mut shadows = HashSet::new();
-        insert_unit_layer_keys(
-            &mut shadows,
+        let mut shadows = Vec::new();
+        visit_unit_layer_keys(
             variant,
             VxlLayer::Shadow,
             0,
@@ -916,6 +937,7 @@ fn seed_unit_variant_keys(
             },
             true,
             &[0],
+            |key| shadows.push(key),
         );
 
         let grounded: Vec<_> = shadows
@@ -1000,25 +1022,30 @@ pub(crate) fn admit_world_models(
 
     let missing = demand.without(&atlas.covered);
     let (needed, frame_counts) = needed_unit_keys(&missing, asset_manager, rules);
-    let mut by_model: BTreeMap<smol_str::SmolStr, Vec<UnitSpriteKey>> = BTreeMap::new();
-    for key in needed {
-        by_model.entry(key.type_id.clone()).or_default().push(key);
-    }
+    let mut keys: Vec<UnitSpriteKey> = needed.into_iter().collect();
+    keys.sort_by(|left, right| left.type_id.cmp(&right.type_id));
     let resident = atlas.resident.get_mut();
     let mut admitted = 0;
-    for (type_id, keys) in by_model {
+    while !keys.is_empty() {
+        let type_id = keys[0].type_id.clone();
+        let end = keys
+            .iter()
+            .position(|key| key.type_id != type_id)
+            .unwrap_or(keys.len());
+        let rest = keys.split_off(end);
+        let group = std::mem::replace(&mut keys, rest);
         if !atlas.models.contains_key(&type_id) {
             let Some(model) = UnitModel::load(asset_manager, &type_id, rules) else {
                 log::warn!(
                     "No voxel model for {type_id}: its {} pictures stay undrawn",
-                    keys.len()
+                    group.len()
                 );
                 continue;
             };
             atlas.models.insert(type_id, model);
         }
 
-        for key in keys {
+        for key in group {
             if !resident.entries.contains_key(&key) && resident.undrawn.insert(key) {
                 admitted += 1;
             }
