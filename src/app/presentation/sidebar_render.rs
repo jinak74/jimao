@@ -1712,7 +1712,7 @@ pub(crate) struct BombTick {
 
 impl UiFrame {
     pub(crate) fn capture(at: &crate::app::presentation::frame::Capture<'_>) -> Self {
-        use crate::map::entities::EntityCategory::{Aircraft, Infantry, Unit};
+        use crate::map::entities::EntityCategory::Structure;
         let (sim, rules) = (at.sim, at.rules());
         let sidebar = at.observer.map(|owner| {
             std::sync::Arc::new(crate::app::sidebar_projection::SidebarSimInputs::derive(
@@ -1746,8 +1746,9 @@ impl UiFrame {
             })
             .collect();
 
-        let object_coords = sim.entities().par_filter_map(|id, entity| {
-            if matches!(entity.category(), Unit | Infantry | Aircraft) {
+        let object_coords = (0..sim.entities().building_registry_len()).filter_map(|index| {
+            let id = sim.entities().building_registry_at(index)?;
+            if sim.entities().get(id)?.category() != Structure {
                 return None;
             }
             Some((id, sim.looping_sound_owner_coord(id)?))
