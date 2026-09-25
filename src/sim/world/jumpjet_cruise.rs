@@ -9,6 +9,7 @@ use crate::sim::cell_rect::cell_passability_map;
 use crate::sim::components::DriveCoord;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
+use crate::sim::intern::InternedId;
 use crate::sim::movement::air_movement::AirMovementTickStats;
 use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::foot_mark::foot_mark_put;
@@ -169,14 +170,15 @@ impl JumpjetFlightHost for CruiseHost<'_> {
             id,
             |_, session, _, _, _, owner| session.current_house() == Some(owner),
         );
-        for player in jumpjet_discovery_due(
+        let due = jumpjet_discovery_due(
             &self.sim.substrate.entities,
             &self.sim.session,
             &self.sim.fog,
             &self.sim.houses,
             self.sim.resolved_terrain.as_ref(),
             id,
-        ) {
+        );
+        for player in due.iter() {
             let context =
                 super::UninitContext::new(self.rules).with_effects(&mut self.frame_effects);
             publish_owner_runtime(&mut self.sim.substrate.entities, id, runtime);
@@ -970,6 +972,41 @@ fn jumpjet_locomotor(entity: &crate::sim::game_entity::GameEntity) -> bool {
     })
 }
 
+const INLINE_DISCOVERY_PLAYERS: usize = 32;
+
+struct DiscoveryPlayers {
+    inline: [InternedId; INLINE_DISCOVERY_PLAYERS],
+    len: u8,
+    extra: Vec<InternedId>,
+}
+
+impl DiscoveryPlayers {
+    fn empty() -> Self {
+        Self {
+            inline: [InternedId::default(); INLINE_DISCOVERY_PLAYERS],
+            len: 0,
+            extra: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, id: InternedId) {
+        let index = usize::from(self.len);
+        if index < INLINE_DISCOVERY_PLAYERS {
+            self.inline[index] = id;
+            self.len += 1;
+        } else {
+            self.extra.push(id);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = InternedId> + '_ {
+        self.inline[..usize::from(self.len)]
+            .iter()
+            .copied()
+            .chain(self.extra.iter().copied())
+    }
+}
+
 fn jumpjet_discovery_due(
     entities: &EntityStore,
     session: &ScenarioSession,
@@ -977,23 +1014,26 @@ fn jumpjet_discovery_due(
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     id: u64,
-) -> Vec<crate::sim::intern::InternedId> {
+) -> DiscoveryPlayers {
     let Some(terrain) = resolved_terrain else {
-        return Vec::new();
+        return DiscoveryPlayers::empty();
     };
     let Some(entity) = entities.get(id) else {
-        return Vec::new();
+        return DiscoveryPlayers::empty();
     };
+    let owner = entity.owner();
     let location = crate::sim::movement::ground_pose::object_location(entity, Some(terrain));
     let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
-
-    each_represented_player_map(session, houses)
-        .filter(|&player| {
-            !techno_discovered_by_viewer(entities, session, houses, id, player)
-                && entity.owner() != player
-                && !crate::sim::vision::point_is_shrouded(fog, &cells, player, location)
-        })
-        .collect()
+    let mut due = DiscoveryPlayers::empty();
+    for player in each_represented_player_map(session, houses) {
+        if !techno_discovered_by_viewer(entities, session, houses, id, player)
+            && owner != player
+            && !crate::sim::vision::point_is_shrouded(fog, &cells, player, location)
+        {
+            due.push(player);
+        }
+    }
+    due
 }
 
 impl Simulation {
