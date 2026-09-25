@@ -1,6 +1,6 @@
 use super::*;
 use crate::assets::{asset_manager::AssetManager, picture_file::PictureHeader};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 struct FileWork {
     source: PictureSource,
@@ -70,24 +70,47 @@ impl PictureBatch {
         assets: &AssetManager,
         budget: u64,
     ) -> VecDeque<Self> {
-        let mut files = BTreeMap::new();
-        for (id, source) in frames {
-            let (_, frames) = files
-                .entry((id.file.clone(), id.size))
-                .or_insert_with(|| (source, Vec::new()));
-            frames.push(id);
-        }
-        let mut batches = VecDeque::new();
-        let mut group = Vec::with_capacity(files.len());
-        let mut total = 0u64;
-        for ((file, size), (source, frames)) in files {
+        let mut indexed: Vec<(usize, PictureFrameId, &PictureSource)> = frames
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, source))| (index, id, source))
+            .collect();
+        indexed.sort_unstable_by(|left, right| {
+            left.1
+                .file
+                .cmp(&right.1.file)
+                .then(left.1.size.cmp(&right.1.size))
+                .then(left.0.cmp(&right.0))
+        });
 
+        let mut file_groups = usize::from(!indexed.is_empty());
+        for pair in indexed.windows(2) {
+            if pair[0].1.file != pair[1].1.file || pair[0].1.size != pair[1].1.size {
+                file_groups += 1;
+            }
+        }
+
+        let mut batches = VecDeque::new();
+        let mut group = Vec::with_capacity(file_groups);
+        let mut total = 0u64;
+        let mut cursor = 0;
+        while cursor < indexed.len() {
+            let end = (cursor + 1..indexed.len())
+                .find(|&at| {
+                    indexed[at].1.file != indexed[cursor].1.file
+                        || indexed[at].1.size != indexed[cursor].1.size
+                })
+                .unwrap_or(indexed.len());
+            let source = indexed[cursor].2;
+            let size = indexed[cursor].1.size;
+            let file = indexed[cursor].1.file.clone();
             let Some(bytes) = assets.get_shared(&file) else {
+                cursor = end;
                 continue;
             };
             let estimate = PictureHeader::read(&bytes).map_or(budget, |header| {
                 let [w, h] = size
-                    .map(|s| s.map(i32::unsigned_abs))
+                    .map(|side| side.map(i32::unsigned_abs))
                     .unwrap_or([header.width, header.height]);
 
                 let canvases =
@@ -103,12 +126,22 @@ impl PictureBatch {
                 total = 0;
             }
             total = total.saturating_add(estimate);
+            let mut frames = Vec::with_capacity(end - cursor);
+            for slot in &mut indexed[cursor..end] {
+                frames.push(PictureFrameId {
+                    file: std::mem::take(&mut slot.1.file),
+                    size: slot.1.size,
+                    frame: slot.1.frame,
+                    deferred: slot.1.deferred,
+                });
+            }
             group.push(FileWork {
                 bytes: picture_bytes(&file, bytes, assets),
                 source: source.clone(),
                 file,
                 frames,
             });
+            cursor = end;
         }
         if !group.is_empty() {
             batches.push_back(Self(group));
