@@ -2793,21 +2793,30 @@ fn planning_connect(
     let Some(source_actor) = node.live_members.values().next().copied() else {
         return false;
     };
-    let Some(source) = planning.paths.get(&source_actor).cloned() else {
+    let Some((mut suffix, index, loop_start, loop_anchor)) =
+        planning.paths.get(&source_actor).map(|source| {
+            let index = source
+                .nodes
+                .iter()
+                .position(|id| *id == node_id)
+                .expect("a node's member has the node on its path");
+            let loop_start = source.loop_start;
+            let wrapped = loop_start.filter(|&start| index >= start);
+            let mut suffix = Vec::with_capacity(
+                source.nodes.len() - index + wrapped.map(|start| index - start).unwrap_or(0),
+            );
+            suffix.extend_from_slice(&source.nodes[index..]);
+            if let Some(start) = wrapped {
+                suffix.extend_from_slice(&source.nodes[start..index]);
+            }
+            let loop_anchor = loop_start
+                .filter(|&start| index < start)
+                .map(|start| source.nodes[start]);
+            (suffix, index, loop_start, loop_anchor)
+        })
+    else {
         return false;
     };
-
-    let index = source
-        .nodes
-        .iter()
-        .position(|id| *id == node_id)
-        .expect("a node's member has the node on its path");
-    let mut suffix = source.nodes[index..].to_vec();
-    if let Some(start) = source.loop_start
-        && index >= start
-    {
-        suffix.extend_from_slice(&source.nodes[start..index]);
-    }
     if let PlanningAuthority::Source(_) = authority {
         if suffix.iter().any(|&node| {
             !planning_can_edit_node(
@@ -2854,11 +2863,12 @@ fn planning_connect(
     }
     let clicked_index = path.nodes.len();
     path.nodes.extend(suffix);
-    path.loop_start = source.loop_start.and_then(|start| {
+    path.loop_start = loop_start.and_then(|start| {
         if index >= start {
             Some(clicked_index)
         } else {
-            path.nodes.iter().position(|id| *id == source.nodes[start])
+            let anchor = loop_anchor.expect("loop start is a node on the source path");
+            path.nodes.iter().position(|id| *id == anchor)
         }
     });
     path.loop_changed = true;
