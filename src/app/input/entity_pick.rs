@@ -689,17 +689,18 @@ pub(crate) fn compute_type_select_tap_with_playfield(
     let entities = source.entities();
     let control = source.selection_control();
     let mut mutation = SelectionMutation::default();
-    let mut selected = current_selection.to_vec();
-    if selected.len() == 1 {
-
-        let nonlocal = entities.get(selected[0]).is_some_and(|entity| {
+    let drop_single = current_selection.len() == 1
+        && entities.get(current_selection[0]).is_some_and(|entity| {
             !type_select_owner_admits(control.as_ref(), local_owner, entity, interner)
         });
-        if nonlocal {
-            mutation.deselect.push(selected[0]);
-            selected.clear();
-        }
+    if drop_single {
+        mutation.deselect.push(current_selection[0]);
     }
+    let selected: &[u64] = if drop_single {
+        &[]
+    } else {
+        current_selection
+    };
 
     let mut seeds: Vec<TypeSelectionSeed> = Vec::new();
     for id in selected.iter().copied() {
