@@ -217,8 +217,10 @@ impl Foundation {
 
         if u16::try_from(width).is_ok() && u16::try_from(height).is_ok() {
             for i in 0..width.checked_mul(height).unwrap_or(0) {
-                let key = format!("Foundation.{i}");
-                let Some([x, y]) = art.read_int_fields_present(&key, 0x800, [0, 0]) else {
+                let present = with_numbered_ini_key("Foundation.", i, |key| {
+                    art.read_int_fields_present(key, 0x800, [0, 0])
+                });
+                let Some([x, y]) = present else {
                     break;
                 };
                 cells.push((x as i16, y as i16));
@@ -234,10 +236,10 @@ impl Foundation {
         );
         let mut outline = Vec::with_capacity(outline_len as usize);
         for i in 0..outline_len {
-            let key = format!("FoundationOutline.{i}");
-            let pair = art
-                .read_int_fields_present(&key, 0x800, [0, 0])
-                .map_or((0x7fff, 0x7fff), |[x, y]| (x as i16, y as i16));
+            let pair = with_numbered_ini_key("FoundationOutline.", i, |key| {
+                art.read_int_fields_present(key, 0x800, [0, 0])
+            })
+            .map_or((0x7fff, 0x7fff), |[x, y]| (x as i16, y as i16));
             outline.push(pair);
         }
         outline.push((0x7fff, 0x7fff));
@@ -248,6 +250,47 @@ impl Foundation {
             outline,
         }));
     }
+}
+
+fn with_numbered_ini_key<R>(prefix: &str, index: i32, f: impl FnOnce(&str) -> R) -> R {
+    let mut digits = [0u8; 16];
+    let rendered = render_i32(index, &mut digits);
+    let prefix_bytes = prefix.as_bytes();
+    let mut buf = [0u8; 40];
+    let len = prefix_bytes.len() + rendered.len();
+    if prefix_bytes.len() > buf.len() || len > buf.len() {
+        return f(&format!("{prefix}{index}"));
+    }
+    buf[..prefix_bytes.len()].copy_from_slice(prefix_bytes);
+    buf[prefix_bytes.len()..len].copy_from_slice(rendered);
+    match std::str::from_utf8(&buf[..len]) {
+        Ok(key) => f(key),
+        Err(_) => f(&format!("{prefix}{index}")),
+    }
+}
+
+fn render_i32(value: i32, buf: &mut [u8; 16]) -> &[u8] {
+    if value == i32::MIN {
+        let text = b"-2147483648";
+        buf[..text.len()].copy_from_slice(text);
+        return &buf[..text.len()];
+    }
+    let negative = value < 0;
+    let mut magnitude = value.unsigned_abs();
+    let mut end = buf.len();
+    loop {
+        end -= 1;
+        buf[end] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if negative {
+        end -= 1;
+        buf[end] = b'-';
+    }
+    &buf[end..]
 }
 
 #[cfg(all(test, any(tests_rules_a_n, tests_sim_world_c_o, tests_sim_world_t_z)))]
