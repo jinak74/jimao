@@ -234,11 +234,15 @@ impl TextEngine {
                 });
                 continue;
             }
-            if max_width == 0 && paragraph.contains('\t') {
-                lines.push(self.shape_tabbed(paragraph, start, fit));
+            if paragraph.contains('\t') {
+                if max_width == 0 {
+                    lines.push(self.shape_tabbed(paragraph, start, fit));
+                } else {
+                    let paragraph = paragraph.replace('\t', " ");
+                    self.shape_paragraph(&paragraph, start, max_width, fit, &mut lines);
+                }
             } else {
-                let paragraph = paragraph.replace('\t', " ");
-                self.shape_paragraph(&paragraph, start, max_width, fit, &mut lines);
+                self.shape_paragraph(paragraph, start, max_width, fit, &mut lines);
             }
         }
         ShapedText { lines }
