@@ -1542,6 +1542,7 @@ impl GpuModel {
                     .filter(|primitive| !primitive.indices.is_empty())
                     .map(|primitive| {
                         let vertices = vertex_data(primitive);
+                        let index_bytes = index_le_bytes(&primitive.indices);
                         primitives.push(GpuPrimitive {
                             vertices: device.create_buffer_init(
                                 &wgpu::util::BufferInitDescriptor {
@@ -1552,11 +1553,7 @@ impl GpuModel {
                             ),
                             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("Model indices"),
-                                contents: &primitive
-                                    .indices
-                                    .iter()
-                                    .flat_map(|index| index.to_le_bytes())
-                                    .collect::<Vec<u8>>(),
+                                contents: &index_bytes,
                                 usage: wgpu::BufferUsages::INDEX,
                             }),
                             count: primitive.indices.len() as u32,
@@ -1578,20 +1575,45 @@ impl GpuModel {
     }
 }
 
+fn index_le_bytes(indices: &[u32]) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        std::borrow::Cow::Borrowed(bytemuck::cast_slice(indices))
+    }
+    #[cfg(target_endian = "big")]
+    {
+        std::borrow::Cow::Owned(
+            indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+        )
+    }
+}
+
+fn generated_face_normals(primitive: &crate::assets::model_file::ModelPrimitive) -> Vec<[f32; 3]> {
+    let positions = &primitive.positions;
+    let mut normals = vec![[0.0_f32; 3]; positions.len()];
+    for triangle in primitive.indices.chunks_exact(3) {
+        let corner = |k: usize| Vec3::from(positions[triangle[k] as usize]);
+        let face = (corner(1) - corner(0)).cross(corner(2) - corner(0));
+        for &index in triangle {
+            let normal = &mut normals[index as usize];
+            *normal = (Vec3::from(*normal) + face).to_array();
+        }
+    }
+    normals
+}
+
 fn vertex_data(primitive: &crate::assets::model_file::ModelPrimitive) -> Vec<u8> {
     let positions = &primitive.positions;
-    let normals = primitive.normals.clone().unwrap_or_else(|| {
-        let mut normals = vec![[0.0_f32; 3]; positions.len()];
-        for triangle in primitive.indices.chunks_exact(3) {
-            let corner = |k: usize| Vec3::from(positions[triangle[k] as usize]);
-            let face = (corner(1) - corner(0)).cross(corner(2) - corner(0));
-            for &index in triangle {
-                let normal = &mut normals[index as usize];
-                *normal = (Vec3::from(*normal) + face).to_array();
-            }
-        }
+    let generated;
+    let normals = if let Some(normals) = primitive.normals.as_deref() {
         normals
-    });
+    } else {
+        generated = generated_face_normals(primitive);
+        generated.as_slice()
+    };
     let mut out = Vec::with_capacity(positions.len() * VERTEX_FLOATS * 4);
     for (index, position) in positions.iter().enumerate() {
         let uv = primitive
