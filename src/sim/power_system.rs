@@ -763,31 +763,51 @@ pub(crate) fn tick_power_states(
     binary_frame: u32,
 ) {
 
+    let (ids, spans) = {
+        let mut listed: Vec<(InternedId, u64)> = Vec::new();
+        for entity in entities.values() {
+            if entity.category() == EntityCategory::Structure {
+                listed.push((entity.owner(), entity.stable_id()));
+            }
+        }
+        listed.sort_by_key(|&(owner, _)| owner);
+        let mut ids = Vec::with_capacity(listed.len());
+        let mut spans: Vec<(InternedId, usize, usize)> = Vec::new();
+        let mut index = 0;
+        while index < listed.len() {
+            let owner = listed[index].0;
+            let start = ids.len();
+            while index < listed.len() && listed[index].0 == owner {
+                ids.push(listed[index].1);
+                index += 1;
+            }
+            spans.push((owner, start, ids.len()));
+        }
+        (ids, spans)
+    };
     let mut owners: Vec<InternedId> = power_states.as_map().keys().copied().collect();
-    owners.extend(
-        entities
-            .values()
-            .filter(|entity| entity.category() == EntityCategory::Structure)
-            .map(GameEntity::owner),
-    );
+    owners.extend(spans.iter().map(|&(owner, _, _)| owner));
     owners.sort_unstable();
     owners.dedup();
 
+    let mut span_at = 0;
     for &owner_id in &owners {
+        while span_at < spans.len() && spans[span_at].0 < owner_id {
+            span_at += 1;
+        }
+        let buildings = if span_at < spans.len() && spans[span_at].0 == owner_id {
+            let (_, start, end) = spans[span_at];
+            &ids[start..end]
+        } else {
+            &[]
+        };
         let state = power_states.house_mut(owner_id);
         state.invalidate(true);
-        let buildings: Vec<u64> = entities
-            .values()
-            .filter(|entity| {
-                entity.owner() == owner_id && entity.category() == EntityCategory::Structure
-            })
-            .map(|entity| entity.stable_id())
-            .collect();
 
         assess_house_power(
             state,
             entities,
-            &buildings,
+            buildings,
             rules,
             interner,
             binary_frame,
@@ -796,7 +816,7 @@ pub(crate) fn tick_power_states(
         assess_house_radar_projection(
             state,
             entities,
-            &buildings,
+            buildings,
             rules,
             owner_id,
             interner,
