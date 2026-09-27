@@ -12,8 +12,6 @@ use crate::assets::error::AssetError;
 
 const MAX_DECODED_FRAME_PIXELS: usize = 16 * 1024 * 1024;
 
-const INITIAL_FRAME_PIXELS: usize = 4 * 1024 * 1024;
-
 fn parse_error(detail: impl Into<String>) -> AssetError {
     AssetError::ParseError {
         format: "SHP".to_string(),
@@ -46,7 +44,7 @@ pub fn decode_rle_frame(data: &[u8], width: usize, height: usize) -> Result<Vec<
         ))
     };
     pixels
-        .try_reserve_exact(pixel_count.min(INITIAL_FRAME_PIXELS))
+        .try_reserve_exact(pixel_count)
         .map_err(reserve_error)?;
     let mut offset = 0usize;
 
