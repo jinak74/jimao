@@ -198,43 +198,49 @@ fn find_nearby_passable_cell_with_projection<F>(
 where
     F: FnMut(ProjectionUse, i32, i32) -> bool,
 {
-    let candidates = collect_candidates_with_projection(seed, q, options, project);
-    if candidates.is_empty() {
+    let (candidates, count) = collect_candidates_with_projection(seed, q, options, project);
+    if count == 0 {
         return None;
     }
 
-    let mut direct_pool: Vec<&Candidate> = Vec::new();
-    let mut indirect_pool: Vec<&Candidate> = Vec::new();
-    for candidate in &candidates {
-        if project(
-            ProjectionUse::FinalPartition,
-            candidate.cell.0,
-            candidate.cell.1,
-        ) {
-            direct_pool.push(candidate);
+    let mut direct = [0usize; MAX_CANDIDATES];
+    let mut indirect = [0usize; MAX_CANDIDATES];
+    let mut direct_len = 0usize;
+    let mut indirect_len = 0usize;
+    for index in 0..count {
+        let (cx, cy) = candidates[index].cell;
+        if project(ProjectionUse::FinalPartition, cx, cy) {
+            direct[direct_len] = index;
+            direct_len += 1;
         } else {
-            indirect_pool.push(candidate);
+            indirect[indirect_len] = index;
+            indirect_len += 1;
         }
     }
 
-    let pool = if direct_pool.is_empty() {
-        indirect_pool
+    let (pool, pool_len) = if direct_len == 0 {
+        (indirect, indirect_len)
     } else {
-        direct_pool
+        (direct, direct_len)
     };
-    if pool.is_empty() {
+    if pool_len == 0 {
         return None;
     }
 
     let chosen = match q.target_cell {
 
-        None => pool[(frame_counter as usize) % pool.len()],
+        None => pool[(frame_counter as usize) % pool_len],
         Some(target) => {
-            pool[nearest_to_target(pool.iter().map(|c| c.cell), target).expect("pool is non-empty")]
+            let at = nearest_to_target(
+                (0..pool_len).map(|slot| candidates[pool[slot]].cell),
+                target,
+            )
+            .expect("pool is non-empty");
+            pool[at]
         }
     };
 
-    cell_to_u16(chosen.cell)
+    cell_to_u16(candidates[chosen].cell)
 }
 
 fn nearest_to_target(
@@ -262,7 +268,8 @@ fn collect_candidates(
     options: NearbySearchOptions,
 ) -> Vec<Candidate> {
     let mut project = |_site: ProjectionUse, cx: i32, cy: i32| is_direct_candidate(q, cx, cy);
-    collect_candidates_with_projection(seed, q, options, &mut project)
+    let (found, count) = collect_candidates_with_projection(seed, q, options, &mut project);
+    found[..count].to_vec()
 }
 
 fn collect_candidates_with_projection<F>(
@@ -270,11 +277,12 @@ fn collect_candidates_with_projection<F>(
     q: &NearbyQuery<'_>,
     options: NearbySearchOptions,
     project: &mut F,
-) -> Vec<Candidate>
+) -> ([Candidate; MAX_CANDIDATES], usize)
 where
     F: FnMut(ProjectionUse, i32, i32) -> bool,
 {
-    let mut out: Vec<Candidate> = Vec::new();
+    let mut found = [blank_candidate(); MAX_CANDIDATES];
+    let mut count = 0usize;
     let cap = q.radius_cap.min(RADIUS_HARD_CAP) as i32;
     let mut direct_found = false;
 
@@ -307,23 +315,32 @@ where
                 project(ProjectionUse::Collection, cx, cy)
             };
             direct_found |= q.passability.bridge_aware_zone || direct;
-            out.push(Candidate {
+            found[count] = Candidate {
                 cell: (cx, cy),
                 #[cfg(any(test, feature = "test-support"))]
                 direct,
-            });
+            };
+            count += 1;
 
-            if out.len() >= MAX_CANDIDATES {
-                return out;
+            if count >= MAX_CANDIDATES {
+                return (found, count);
             }
         }
 
         if direct_found {
-            return out;
+            return (found, count);
         }
         r += 1;
     }
-    out
+    (found, count)
+}
+
+const fn blank_candidate() -> Candidate {
+    Candidate {
+        cell: (0, 0),
+        #[cfg(any(test, feature = "test-support"))]
+        direct: false,
+    }
 }
 
 fn is_direct_candidate(q: &NearbyQuery<'_>, cx: i32, cy: i32) -> bool {
