@@ -1428,12 +1428,14 @@ impl FactoryEdit<'_> {
         if let Some(type_id) = type_id
             && removes_queued_copies
         {
-            while let Some(index) = f.queue.iter().position(|entry| entry.type_id == type_id) {
+            if all {
+                let before = f.queue.len();
+                f.queue.retain(|entry| entry.type_id != type_id);
+                removed = before != f.queue.len();
+            } else if let Some(index) = f.queue.iter().position(|entry| entry.type_id == type_id)
+            {
                 f.queue.remove(index);
-                removed = true;
-                if !all {
-                    return CancelOutcome::QueuedRemoved;
-                }
+                return CancelOutcome::QueuedRemoved;
             }
         }
         if f.object
