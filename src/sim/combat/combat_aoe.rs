@@ -831,28 +831,28 @@ pub(super) fn limit_records_per_object(
         };
         let records = &result.receivers;
         let mut keep = vec![true; records.len()];
-        let mut handled = Vec::new();
-        for first in 0..records.len() {
-            let object = key(&records[first]);
-            if !keep[first] || handled.contains(&object) {
-                continue;
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        order.sort_by_key(|&index| key(&records[index]));
+        let mut start = 0;
+        while start < order.len() {
+            let object = key(&records[order[start]]);
+            let mut end = start + 1;
+            while end < order.len() && key(&records[order[end]]) == object {
+                end += 1;
             }
-            handled.push(object);
-            let mut members: Vec<usize> = (first..records.len())
-                .filter(|&index| key(&records[index]) == object)
-                .collect();
-            if members.len() <= max_affect {
-                continue;
+            let members = &mut order[start..end];
+            if members.len() > max_affect {
+                for slot in 0..max_affect {
+                    let nearest = (slot..members.len())
+                        .min_by_key(|&at| (distance(&records[members[at]]), at))
+                        .expect("a nonempty tail");
+                    members.swap(slot, nearest);
+                }
+                for &dropped in &members[max_affect..] {
+                    keep[dropped] = false;
+                }
             }
-            for slot in 0..max_affect {
-                let nearest = (slot..members.len())
-                    .min_by_key(|&at| (distance(&records[members[at]]), at))
-                    .expect("a nonempty tail");
-                members.swap(slot, nearest);
-            }
-            for &dropped in &members[max_affect..] {
-                keep[dropped] = false;
-            }
+            start = end;
         }
         let mut kept = keep.into_iter();
         result
