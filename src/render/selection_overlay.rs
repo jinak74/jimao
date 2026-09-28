@@ -368,6 +368,24 @@ pub struct PlacementCellDraw {
     pub frame: usize,
 }
 
+fn placement_sort_key(cell: BuildingPlacementCell) -> (i16, i16) {
+    (cell.coord.0 as i16, cell.coord.1 as i16)
+}
+
+fn sorted_placement_indices(cells: &[BuildingPlacementCell]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..cells.len()).collect();
+    order.sort_by_key(|&index| placement_sort_key(cells[index]));
+    order
+}
+
+fn admission_frame(cell: BuildingPlacementCell) -> usize {
+    if cell.valid {
+        0
+    } else {
+        usize::from(cell.slope) + 2
+    }
+}
+
 pub fn placement_cell_draws(
     current: Option<&BuildingPlacementPreview>,
     pending: Option<&BuildingPlacementPreview>,
@@ -376,23 +394,21 @@ pub fn placement_cell_draws(
     if current.is_some() && !cursor_over_battlefield {
         return Vec::new();
     }
-    let pending = pending.map_or(&[][..], |preview| preview.cells.as_slice());
-    let x_outer = |cells: &[BuildingPlacementCell]| {
-        let mut cells = cells.to_vec();
-        cells.sort_by_key(|cell| (cell.coord.0 as i16, cell.coord.1 as i16));
-        cells
-    };
-    let admission_frame = |cell: BuildingPlacementCell| {
-        if cell.valid {
-            0
-        } else {
-            usize::from(cell.slope) + 2
-        }
-    };
-    let mut draws = Vec::new();
+    let pending_cells = pending.map_or(&[][..], |preview| preview.cells.as_slice());
+    let pending_order = sorted_placement_indices(pending_cells);
+    let mut draws = Vec::with_capacity(
+        current.map_or(0, |preview| {
+            preview.cells.len() + preview.wall_autofill_cells.len()
+        }) + pending_cells.len(),
+    );
     if let Some(current) = current {
-        for cell in x_outer(&current.cells) {
-            let marked = pending.iter().any(|mark| mark.coord == cell.coord);
+        for &index in &sorted_placement_indices(&current.cells) {
+            let cell = current.cells[index];
+            let marked = pending_order
+                .binary_search_by_key(&placement_sort_key(cell), |&mark| {
+                    placement_sort_key(pending_cells[mark])
+                })
+                .is_ok();
             let frame = if marked { 1 } else { admission_frame(cell) };
             draws.push(PlacementCellDraw { cell, frame });
         }
@@ -408,9 +424,12 @@ pub fn placement_cell_draws(
         );
     }
     draws.extend(
-        x_outer(pending)
+        pending_order
             .into_iter()
-            .map(|cell| PlacementCellDraw { cell, frame: 1 }),
+            .map(|index| PlacementCellDraw {
+                cell: pending_cells[index],
+                frame: 1,
+            }),
     );
     draws
 }
