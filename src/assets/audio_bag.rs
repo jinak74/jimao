@@ -215,38 +215,40 @@ impl AudioIndex {
     pub fn get(&self, name: &str) -> Option<(&AudioBagEntry, SampleBytes<'_>)> {
 
         if matches!(self.layout, IndexLayout::Ares) {
-            return self.get_exact(name);
+            return self.sample_at(self.find_sample_index(name)?);
         }
 
-        if let Some(result) = self.get_exact(name) {
-            return Some(result);
+        if let Some(index) = self.find_sample_index(name) {
+            return self.sample_at(index);
         }
 
         if !name.contains('.')
-            && let Some(result) = self.get_exact(&format!("{}.aud", name))
+            && let Some(index) = self.find_sample_suffix(name, b".AUD")
         {
-            return Some(result);
+            return self.sample_at(index);
         }
 
         if let Some(stem) = name
             .strip_suffix(".aud")
             .or_else(|| name.strip_suffix(".AUD"))
-            && let Some(result) = self.get_exact(stem)
+            && let Some(index) = self.find_sample_index(stem)
         {
-            return Some(result);
+            return self.sample_at(index);
         }
         None
     }
 
     pub fn find_sample_index(&self, name: &str) -> Option<usize> {
-        let upper = name.to_ascii_uppercase();
+        self.find_sample_suffix(name, b"")
+    }
+
+    fn find_sample_suffix(&self, name: &str, suffix: &[u8]) -> Option<usize> {
         self.entries
-            .binary_search_by(|e| e.name.as_str().cmp(&upper))
+            .binary_search_by(|entry| cmp_stored_to_upper_suffix(&entry.name, name, suffix))
             .ok()
     }
 
-    fn get_exact(&self, name: &str) -> Option<(&AudioBagEntry, SampleBytes<'_>)> {
-        let idx = self.find_sample_index(name)?;
+    fn sample_at(&self, idx: usize) -> Option<(&AudioBagEntry, SampleBytes<'_>)> {
         let entry = &self.entries[idx];
         let start = entry.offset as usize;
         let end = start.checked_add(entry.size as usize)?;
@@ -254,7 +256,7 @@ impl AudioIndex {
         if end > bag.len() {
             log::warn!(
                 "AudioIndex: entry '{}' overflows bag (offset={}, size={}, bag_len={})",
-                name,
+                entry.name,
                 entry.offset,
                 entry.size,
                 bag.len()
@@ -285,17 +287,45 @@ impl AudioIndex {
     }
 
     pub fn names_with_prefix(&self, prefix: &str) -> Vec<&str> {
-        let upper = prefix.to_ascii_uppercase();
         self.entries
             .iter()
-            .filter(|e| e.name.starts_with(&upper))
-            .map(|e| e.name.as_str())
+            .filter(|entry| starts_with_ascii_upper(&entry.name, prefix))
+            .map(|entry| entry.name.as_str())
             .collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+fn cmp_stored_to_upper_suffix(stored: &str, query: &str, suffix: &[u8]) -> std::cmp::Ordering {
+    let stored = stored.as_bytes();
+    let query = query.as_bytes();
+    let virtual_len = query.len() + suffix.len();
+    let compared = stored.len().min(virtual_len);
+    for index in 0..compared {
+        let byte = if index < query.len() {
+            query[index].to_ascii_uppercase()
+        } else {
+            suffix[index - query.len()]
+        };
+        match stored[index].cmp(&byte) {
+            std::cmp::Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    stored.len().cmp(&virtual_len)
+}
+
+fn starts_with_ascii_upper(stored: &str, prefix: &str) -> bool {
+    let stored = stored.as_bytes();
+    let prefix = prefix.as_bytes();
+    stored.len() >= prefix.len()
+        && stored
+            .iter()
+            .zip(prefix)
+            .all(|(&stored, &prefix)| stored == prefix.to_ascii_uppercase())
 }
 
 fn next_index_id() -> u64 {
