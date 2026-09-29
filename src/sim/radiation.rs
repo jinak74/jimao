@@ -608,8 +608,10 @@ impl RadiationState {
             return;
         }
 
-        let centers: Vec<_> = self.creation_order.iter().rev().copied().collect();
-        for center in centers {
+        let mut index = self.creation_order.len();
+        while index > 0 {
+            index -= 1;
+            let center = self.creation_order[index];
 
             let (expired, dead) = {
                 let Some(site) = self.sites.get_mut(&center) else {
@@ -639,7 +641,7 @@ impl RadiationState {
             }
             if dead {
                 self.sites.remove(&center);
-                self.creation_order.retain(|retained| *retained != center);
+                self.creation_order.remove(index);
                 lights.publish(LightingEvent::Radiation {
                     center,
                     source: None,
