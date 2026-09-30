@@ -372,17 +372,35 @@ impl CombatLightRenderer {
         tactical: [u32; 4],
         records: &[usize],
     ) -> usize {
-        let drawn: Vec<_> = records
-            .iter()
-            .filter_map(|&record| {
-                let footprint = self.footprint(record, tactical)?;
-                Some((self.prepared_indices[record]? as usize, footprint))
-            })
-            .collect();
+        let mut batch = Vec::with_capacity(PASS_LIGHTS.min(records.len()));
         let mut passes = 0;
-        for chunk in drawn.chunks(PASS_LIGHTS) {
-            let mut lights = Vec::with_capacity(chunk.len());
-            for (ordinal, &(index, [left, top, width, height])) in chunk.iter().enumerate() {
+        for &record in records {
+            let Some(footprint) = self.footprint(record, tactical) else {
+                continue;
+            };
+            let Some(index) = self.prepared_indices[record] else {
+                continue;
+            };
+            batch.push((index as usize, footprint));
+            if batch.len() == PASS_LIGHTS {
+                passes += self.draw_light_pass(encoder, tactical, &batch);
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            passes += self.draw_light_pass(encoder, tactical, &batch);
+        }
+        passes
+    }
+
+    fn draw_light_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        tactical: [u32; 4],
+        chunk: &[(usize, [u32; 4])],
+    ) -> usize {
+        let mut lights = Vec::with_capacity(chunk.len());
+        for (ordinal, &(index, [left, top, width, height])) in chunk.iter().enumerate() {
 
                 let origin = wgpu::Origin3d {
                     x: left,
@@ -443,10 +461,8 @@ impl CombatLightRenderer {
             pass.set_bind_group(3, &bind_group, &[offset]);
             pass.set_scissor_rect(tactical[0], tactical[1], tactical[2], tactical[3]);
 
-            pass.draw(0..6, 0..lights.len() as u32);
-            passes += 1;
-        }
-        passes
+        pass.draw(0..6, 0..lights.len() as u32);
+        1
     }
 }
 
