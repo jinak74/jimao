@@ -1381,33 +1381,32 @@ impl EntityStore {
 
     pub(crate) fn rebuild_class_registries(&mut self) {
         self.own_columns();
+        let count = self.stored().len();
         let mut owned: LookupMap<(InternedId, EntityCategory), Vec<u64>> = LookupMap::default();
+        let mut infantry = Vec::new();
+        let mut foot = Vec::new();
+        let mut techno = Vec::with_capacity(count);
+        let mut building = Vec::new();
 
         for (id, entity) in self.stored() {
-            owned
-                .entry((entity.owner(), entity.category()))
-                .or_default()
-                .push(id);
+            let category = entity.category();
+            owned.entry((entity.owner(), category)).or_default().push(id);
+            if category == EntityCategory::Infantry {
+                infantry.push(id);
+            }
+            if category.is_foot() {
+                foot.push(id);
+            }
+            techno.push(id);
+            if category == EntityCategory::Structure {
+                building.push(id);
+            }
         }
         self.cols.owned = owned;
-        let infantry: Vec<u64> = self
-            .stored()
-            .filter(|(_, entity)| entity.category() == EntityCategory::Infantry)
-            .map(|(id, _)| id)
-            .collect();
-
         self.cols.infantry_registry = infantry;
-        self.cols.foot_registry = self
-            .stored()
-            .filter(|(_, entity)| entity.category().is_foot())
-            .map(|(id, _)| id)
-            .collect();
-        self.cols.techno_registry = self.stored().map(|(id, _)| id).collect();
-        self.cols.building_registry = self
-            .stored()
-            .filter(|(_, entity)| entity.category() == EntityCategory::Structure)
-            .map(|(id, _)| id)
-            .collect();
+        self.cols.foot_registry = foot;
+        self.cols.techno_registry = techno;
+        self.cols.building_registry = building;
     }
 }
 
