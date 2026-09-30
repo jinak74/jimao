@@ -735,6 +735,8 @@ impl<V: Clone> View<V> {
     }
 
     fn iter(&self) -> impl Iterator<Item = ((u16, u16), &V)> + '_ {
+        let mut covered: Vec<(u16, u16)> = self.overlay.iter().map(|(key, _)| *key).collect();
+        covered.sort_unstable();
         let mut written: Vec<_> = self
             .overlay
             .iter()
@@ -744,7 +746,7 @@ impl<V: Clone> View<V> {
         let unwritten = self
             .base
             .iter()
-            .filter(|&(key, _)| self.position(key).is_none());
+            .filter(move |&(key, _)| covered.binary_search(&key).is_err());
         merge_by_key(unwritten, written.into_iter())
     }
 }
