@@ -452,9 +452,7 @@ where
 
     for index in (0..sys.particles.len()).rev() {
         if sys.particles[index].marked_for_deletion {
-            let particle = sys
-                .remove_expired_child(sys.particles[index].stable_id())
-                .expect("the current child is present");
+            let particle = sys.particles.remove(index);
             retire_particle(
                 &mut sim.substrate.call_follow_ups,
                 &mut sim.substrate.particle_systems,
