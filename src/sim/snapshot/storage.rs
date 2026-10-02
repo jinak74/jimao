@@ -76,18 +76,18 @@ fn decode_storage(bytes: Cow<'_, [u8]>) -> Result<Vec<u8>, Error> {
         .ok_or(Error::MissingLength)?;
     cursor = &cursor[size_of::<u64>()..];
     let declared = u64::from_le_bytes(length);
-    let mut decoder = ZlibDecoder::new(cursor);
-    let mut body = Vec::new();
-    decoder.read_to_end(&mut body)?;
-    if body.len() as u64 != declared {
-        return Err(Error::LengthMismatch {
-            declared,
-            decoded: body.len(),
-        });
+    let mut out = Vec::new();
+    if let Ok(decoded_len) = usize::try_from(declared) {
+        let _ = out.try_reserve(header_len.saturating_add(decoded_len));
     }
-    let mut out = Vec::with_capacity(header_len + body.len());
     out.extend_from_slice(&bytes[..header_len]);
-    out.extend_from_slice(&body);
+    let header_written = out.len();
+    let mut decoder = ZlibDecoder::new(cursor);
+    decoder.read_to_end(&mut out)?;
+    let decoded = out.len() - header_written;
+    if decoded as u64 != declared {
+        return Err(Error::LengthMismatch { declared, decoded });
+    }
     Ok(out)
 }
 
