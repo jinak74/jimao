@@ -428,6 +428,52 @@ fn tactical_cardinal_neighbor(rx: u16, ry: u16, direction: u8) -> Option<(u16, u
     Some((nx as u16, ny as u16))
 }
 
+fn painter_depth(cell: &TerrainCell) -> i32 {
+    i32::from(cell.rx) + i32::from(cell.ry) + 1 - i32::from(cell.z as i8)
+}
+
+fn order_cells_by_painter_depth(cells: &mut Vec<TerrainCell>) {
+    let len = cells.len();
+    if len < 2 {
+        return;
+    }
+    let mut min_key = i32::MAX;
+    let mut max_key = i32::MIN;
+    let mut keys = Vec::with_capacity(len);
+    for cell in cells.iter() {
+        let depth = painter_depth(cell);
+        min_key = min_key.min(depth);
+        max_key = max_key.max(depth);
+        keys.push(depth);
+    }
+    let span = (max_key as i64 - min_key as i64 + 1) as usize;
+    if span > len.saturating_mul(4).max(64) {
+        cells.sort_by_key(painter_depth);
+        return;
+    }
+    let mut cursor = vec![0usize; span];
+    for &depth in &keys {
+        cursor[(depth - min_key) as usize] += 1;
+    }
+    let mut sum = 0usize;
+    for slot in &mut cursor {
+        let count = *slot;
+        *slot = sum;
+        sum += count;
+    }
+    let mut at = vec![0usize; len];
+    for (index, &depth) in keys.iter().enumerate() {
+        let slot = &mut cursor[(depth - min_key) as usize];
+        at[*slot] = index;
+        *slot += 1;
+    }
+    let mut source: Vec<Option<TerrainCell>> = std::mem::take(cells).into_iter().map(Some).collect();
+    *cells = at
+        .into_iter()
+        .map(|index| source[index].take().expect("each cell is placed once"))
+        .collect();
+}
+
 pub fn build_terrain_grid_from_resolved(
     resolved: &ResolvedTerrainGrid,
     bridge_middle_tiles: Option<crate::map::theater::BridgeMiddleTiles>,
@@ -461,11 +507,7 @@ pub fn build_terrain_grid_from_resolved(
         max_y = max_y.max(sy + TILE_HEIGHT);
     }
 
-    cells.sort_by(|a, b| {
-        a.screen_y
-            .partial_cmp(&b.screen_y)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order_cells_by_painter_depth(&mut cells);
 
     TerrainGrid {
         cells,
