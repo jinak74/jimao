@@ -63,6 +63,95 @@ pub(crate) fn region_cell_count(scratch: &RmgScratch, region: i32) -> i32 {
     count
 }
 
+pub(crate) struct RegionCensus {
+    counts: Vec<i32>,
+    neighbours: Vec<Vec<i32>>,
+}
+
+impl RegionCensus {
+
+    pub(crate) fn build(scratch: &RmgScratch, region_count: i32) -> Option<Self> {
+        if !(1..=4096).contains(&region_count) {
+            return None;
+        }
+        let n = region_count as usize;
+        let words = n.div_ceil(64);
+        let width = scratch.width() as i32;
+        let mut counts = vec![0i32; n];
+        let mut adjacent = vec![0u64; n * words];
+        for y in 0..width {
+            for x in 0..width {
+                let cell = scratch.get(x, y);
+                let region = cell.region;
+                if (0..region_count).contains(&region) && (cell.x, cell.y) != (0, 0) {
+                    counts[region as usize] += 1;
+                }
+                if !scratch.in_diamond(x, y) || !(0..region_count).contains(&region) {
+                    continue;
+                }
+                let mut foreign = false;
+                let mut owners = [0i32; 8];
+                let mut owner_count = 0usize;
+                for dir in 0..8usize {
+                    let (nx, ny) = RmgGrid::step(x, y, dir);
+                    if !scratch.in_diamond(nx, ny) {
+                        continue;
+                    }
+                    let owner = scratch.get(nx, ny).region;
+                    if owner != region {
+                        foreign = true;
+                    }
+                    if (0..region_count).contains(&owner)
+                        && owner != region
+                        && !owners[..owner_count].contains(&owner)
+                    {
+                        owners[owner_count] = owner;
+                        owner_count += 1;
+                    }
+                }
+                if !foreign {
+                    continue;
+                }
+                let row = region as usize * words;
+                for owner in &owners[..owner_count] {
+                    let owner = *owner as usize;
+                    adjacent[row + owner / 64] |= 1u64 << (owner % 64) as u32;
+                }
+            }
+        }
+        let mut neighbours = Vec::with_capacity(n);
+        for region in 0..n {
+            let mut row = Vec::new();
+            for word_index in 0..words {
+                let mut word = adjacent[region * words + word_index];
+                while word != 0 {
+                    let bit = word.trailing_zeros() as usize;
+                    row.push((word_index * 64 + bit) as i32);
+                    word &= word - 1;
+                }
+            }
+            neighbours.push(row);
+        }
+        Some(Self { counts, neighbours })
+    }
+
+    pub(crate) fn count(&self, id: i32) -> i32 {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| self.counts.get(id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn neighbours(&self, id: i32) -> &[i32] {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| self.neighbours.get(id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
 #[cfg(all(test, tests_map))]
 mod tests {
     use super::*;

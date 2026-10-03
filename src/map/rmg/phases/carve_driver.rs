@@ -149,6 +149,7 @@ pub(crate) fn connect_regions(
     structures: &mut Vec<(String, i16, i16)>,
     trace: &mut RmgConstructionTrace,
 ) {
+    let census = adjacency::RegionCensus::build(ctx.scratch, regions.id_counter);
     let connector_regions: Vec<ConnectorRegion> = regions
         .list
         .iter()
@@ -156,8 +157,14 @@ pub(crate) fn connect_regions(
             id: r.id,
             level: r.level,
             waterish: r.active,
-            cell_count: adjacency::region_cell_count(ctx.scratch, r.id),
-            neighbours: adjacency::neighbour_ids(ctx.scratch, r.id, regions.id_counter),
+            cell_count: census.as_ref().map_or_else(
+                || adjacency::region_cell_count(ctx.scratch, r.id),
+                |census| census.count(r.id),
+            ),
+            neighbours: census.as_ref().map_or_else(
+                || adjacency::neighbour_ids(ctx.scratch, r.id, regions.id_counter),
+                |census| census.neighbours(r.id).to_vec(),
+            ),
         })
         .collect();
     for region in &connector_regions {
