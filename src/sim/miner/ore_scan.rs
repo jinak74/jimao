@@ -320,12 +320,18 @@ fn best_in_rings(
     };
     for r in 1..range {
         for i in -r..=r {
-            for candidate in [
+            let edge = [
                 (x + i, y - r),
                 (x + i, y + r),
                 (x - r, y + i),
                 (x + r, y + i),
-            ] {
+            ];
+
+            for (slot, candidate) in edge.into_iter().enumerate() {
+                let repeated_corner = (i == -r && slot == 2) || (i == r && slot != 1);
+                if repeated_corner {
+                    continue;
+                }
                 let Some((cell, value)) = value_at(resolved_terrain, overlays, candidate)? else {
                     continue;
                 };
