@@ -518,6 +518,14 @@ impl SmudgeGrid {
     }
 }
 
+fn smudge_size_preferred(force_big: bool, width: i32, height: i32, w: i32, h: i32) -> bool {
+    if force_big {
+        w >= 2 && h >= 2
+    } else {
+        (w == 1 && h == 1) || crate::rules::art_data::smudge_frame_is_large(width, height)
+    }
+}
+
 pub(crate) fn pick_smudge_candidate(
     placeable: &[(u16, i32, i32)],
     width: i32,
@@ -528,24 +536,24 @@ pub(crate) fn pick_smudge_candidate(
     if placeable.is_empty() {
         return None;
     }
-    let preferred: Vec<u16> = placeable
+    let preferred = placeable
         .iter()
-        .filter(|&&(_, w, h)| {
-            if force_big {
-                w >= 2 && h >= 2
-            } else {
-                (w == 1 && h == 1) || crate::rules::art_data::smudge_frame_is_large(width, height)
-            }
-        })
-        .map(|&(id, _, _)| id)
-        .collect();
-    let all: Vec<u16> = placeable.iter().map(|&(id, _, _)| id).collect();
-    let pool = if preferred.is_empty() {
-        &all
-    } else {
-        &preferred
-    };
-    Some(pool[rng.next_range_u32(pool.len() as u32) as usize])
+        .filter(|&&(_, w, h)| smudge_size_preferred(force_big, width, height, w, h))
+        .count();
+    let use_preferred = preferred > 0;
+    let pool = if use_preferred { preferred } else { placeable.len() };
+    let pick = rng.next_range_u32(pool as u32) as usize;
+    let mut seen = 0usize;
+    for &(id, w, h) in placeable {
+        if use_preferred && !smudge_size_preferred(force_big, width, height, w, h) {
+            continue;
+        }
+        if seen == pick {
+            return Some(id);
+        }
+        seen += 1;
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
