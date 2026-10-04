@@ -91,12 +91,75 @@ pub(crate) struct BitFontCaptureObservation<'a> {
     pub(crate) darken_texture_present: bool,
 }
 
+struct GlyphMap {
+    latin: [GlyphEntry; 256],
+    present: [u64; 4],
+    extra: HashMap<u16, GlyphEntry>,
+    count: usize,
+}
+
+impl GlyphMap {
+    const EMPTY: GlyphEntry = GlyphEntry {
+        uv_origin: [0.0, 0.0],
+        uv_size: [0.0, 0.0],
+        pixel_width: 0.0,
+        glyph_id: 0,
+        cjk: false,
+    };
+
+    fn new() -> Self {
+        Self {
+            latin: [Self::EMPTY; 256],
+            present: [0; 4],
+            extra: HashMap::new(),
+            count: 0,
+        }
+    }
+
+    fn insert(&mut self, cp: u16, entry: GlyphEntry) {
+        if cp < 256 {
+            let word = usize::from(cp) / 64;
+            let bit = 1u64 << u32::from(cp % 64);
+            if self.present[word] & bit == 0 {
+                self.count += 1;
+            }
+            self.present[word] |= bit;
+            self.latin[usize::from(cp)] = entry;
+            return;
+        }
+        if self.extra.insert(cp, entry).is_none() {
+            self.count += 1;
+        }
+    }
+
+    fn get(&self, cp: &u16) -> Option<&GlyphEntry> {
+        if *cp < 256 {
+            let word = usize::from(*cp) / 64;
+            let bit = 1u64 << u32::from(*cp % 64);
+            return (self.present[word] & bit != 0).then_some(&self.latin[usize::from(*cp)]);
+        }
+        self.extra.get(cp)
+    }
+
+    fn contains_key(&self, cp: &u16) -> bool {
+        self.get(cp).is_some()
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
 pub struct BitFont {
     source_identity: Option<crate::assets::fnt_file::FntSourceIdentity>,
 
     pub(crate) atlas_texture: Option<BatchTexture>,
 
-    pub(crate) glyphs: HashMap<u16, GlyphEntry>,
+    glyphs: GlyphMap,
     pub(crate) missing_glyph: Option<GlyphEntry>,
     pub(crate) cell_height: u32,
     pub(crate) bitmap_rows: u32,
@@ -822,7 +885,7 @@ impl BitFont {
         Self {
             source_identity: None,
             atlas_texture: engine.atlas_texture().cloned(),
-            glyphs: HashMap::new(),
+            glyphs: GlyphMap::new(),
             missing_glyph: None,
             cell_height: CELL_HEIGHT,
             bitmap_rows: BITMAP_ROWS,
@@ -903,13 +966,12 @@ impl BitFont {
         let glyph_ids = outline.glyph_ids.clone();
         engine.set_original_font(outline);
 
-        let glyphs: HashMap<u16, GlyphEntry> = fnt
-            .drawn_codepoints()
-            .filter_map(|(cp, glyph)| {
-                let id = *glyph_ids.get(&cp)?;
-                Some((cp, GlyphEntry::new(cp, glyph.width, id)))
-            })
-            .collect();
+        let mut glyphs = GlyphMap::new();
+        for (cp, glyph) in fnt.drawn_codepoints() {
+            if let Some(&id) = glyph_ids.get(&cp) {
+                glyphs.insert(cp, GlyphEntry::new(cp, glyph.width, id));
+            }
+        }
         let missing_glyph =
             missing.map(|glyph| GlyphEntry::new(MISSING_GLYPH_CODEPOINT, glyph.width, 0));
         let space_width = fnt
@@ -956,7 +1018,7 @@ pub(crate) mod tests {
         BitFont {
             source_identity: None,
             atlas_texture: None,
-            glyphs: HashMap::new(),
+            glyphs: GlyphMap::new(),
             missing_glyph: None,
             cell_height: CELL_HEIGHT,
             bitmap_rows: BITMAP_ROWS,
@@ -977,7 +1039,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn make_test_font(glyph_widths: &[(u16, u32)], space_width: u32) -> BitFont {
-        let mut glyphs = HashMap::with_capacity(glyph_widths.len());
+        let mut glyphs = GlyphMap::new();
         for (cp, w) in glyph_widths {
             glyphs.insert(
                 *cp,
