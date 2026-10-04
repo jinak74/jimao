@@ -97,11 +97,13 @@ impl CornerGrid {
             for gx in 0..stride {
                 let (mx, my) = (gx + origin.0, gy + origin.1);
 
-                let candidates = [(mx, my), (mx, my - 1), (mx - 1, my - 1), (mx - 1, my)];
-                let owner = candidates
-                    .iter()
-                    .copied()
-                    .find(|&(cx, cy)| cells.in_diamond(cx, cy));
+                let samples = [(mx, my), (mx, my - 1), (mx - 1, my - 1), (mx - 1, my)];
+                let inside = samples.map(|(cx, cy)| cells.in_diamond(cx, cy));
+                let owner = samples
+                    .into_iter()
+                    .zip(inside)
+                    .find(|&(_, inside)| inside)
+                    .map(|(coord, _)| coord);
 
                 let index = cg.idx(gx, gy);
                 let mut locked = owner.is_none();
@@ -111,8 +113,8 @@ impl CornerGrid {
                     cg.corners[index].height = RAMP[slope][0] + level * LEVEL;
                 }
 
-                for &(cx, cy) in &[(mx, my - 1), (mx - 1, my - 1), (mx - 1, my), (mx, my)] {
-                    if cells.in_diamond(cx, cy) && !cells.editable(cx, cy) {
+                for (&(cx, cy), inside) in samples.iter().zip(inside) {
+                    if inside && !cells.editable(cx, cy) {
                         locked = true;
                     }
                 }
