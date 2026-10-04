@@ -368,30 +368,38 @@ pub enum CsfArg<'a> {
 pub fn format_csf(fmt: &str, args: &[CsfArg]) -> String {
     let mut out = String::with_capacity(fmt.len() + 16);
     let mut next_arg = 0usize;
-    let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] != '%' {
-            out.push(chars[i]);
-            i += 1;
+    while i < fmt.len() {
+        let literal = fmt[i..].chars().next().expect("index sits on a char");
+        if literal != '%' {
+            out.push(literal);
+            i += literal.len_utf8();
             continue;
         }
 
         let start = i;
         let mut j = i + 1;
-        while j < chars.len() && !chars[j].is_ascii_alphabetic() && chars[j] != '%' {
-            j += 1;
+        while j < fmt.len() {
+            let ch = fmt[j..].chars().next().expect("index sits on a char");
+            if ch.is_ascii_alphabetic() || ch == '%' {
+                break;
+            }
+            j += ch.len_utf8();
         }
-        while j < chars.len() && matches!(chars[j], 'h' | 'l' | 'w' | 'L') {
-            j += 1;
+        while j < fmt.len() {
+            let ch = fmt[j..].chars().next().expect("index sits on a char");
+            if !matches!(ch, 'h' | 'l' | 'w' | 'L') {
+                break;
+            }
+            j += ch.len_utf8();
         }
-        if j >= chars.len() {
-
-            out.extend(&chars[start..]);
+        if j >= fmt.len() {
+            out.push_str(&fmt[start..]);
             break;
         }
-        let conv = chars[j];
-        i = j + 1;
+        let conv = fmt[j..].chars().next().expect("conversion char remains");
+        let after = j + conv.len_utf8();
+        i = after;
         match conv {
             '%' => out.push('%'),
             's' | 'S' => match args.get(next_arg) {
@@ -399,31 +407,31 @@ pub fn format_csf(fmt: &str, args: &[CsfArg]) -> String {
                     out.push_str(s);
                     next_arg += 1;
                 }
-                _ => out.extend(&chars[start..=j]),
+                _ => out.push_str(&fmt[start..after]),
             },
             'd' | 'i' | 'u' => match args.get(next_arg) {
                 Some(CsfArg::Int(v)) => {
-                    push_padded_int(&mut out, &chars[start + 1..j], *v);
+                    push_padded_int(&mut out, &fmt[start + 1..j], *v);
                     next_arg += 1;
                 }
-                _ => out.extend(&chars[start..=j]),
+                _ => out.push_str(&fmt[start..after]),
             },
-            _ => out.extend(&chars[start..=j]),
+            _ => out.push_str(&fmt[start..after]),
         }
     }
     out
 }
 
-fn push_padded_int(out: &mut String, flags: &[char], value: i64) {
+fn push_padded_int(out: &mut String, flags: &str, value: i64) {
 
     const MAX_PAD_WIDTH: usize = 64;
-    let zero_pad = flags.first() == Some(&'0');
+    let zero_pad = flags.starts_with('0');
     let width: usize = flags
-        .iter()
+        .chars()
         .skip(usize::from(zero_pad))
         .take_while(|c| c.is_ascii_digit())
         .fold(0usize, |acc, c| {
-            (acc * 10 + (*c as usize - '0' as usize)).min(MAX_PAD_WIDTH)
+            (acc * 10 + (c as usize - '0' as usize)).min(MAX_PAD_WIDTH)
         });
     let digits = value.to_string();
     if digits.len() < width {
