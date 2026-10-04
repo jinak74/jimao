@@ -780,9 +780,37 @@ impl IniFile {
             sections
         }
         let (mine, theirs) = (entries(self, dropped), entries(other, dropped));
-        let mut names: Vec<&str> = mine.keys().chain(theirs.keys()).copied().collect();
-        names.sort_unstable();
-        names.dedup();
+        let mut left = mine.keys().copied().peekable();
+        let mut right = theirs.keys().copied().peekable();
+        let mut names = Vec::new();
+        loop {
+            match (left.peek().copied(), right.peek().copied()) {
+                (None, None) => break,
+                (Some(name), None) => {
+                    names.push(name);
+                    left.next();
+                }
+                (None, Some(name)) => {
+                    names.push(name);
+                    right.next();
+                }
+                (Some(a), Some(b)) => match a.cmp(b) {
+                    std::cmp::Ordering::Less => {
+                        names.push(a);
+                        left.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        names.push(b);
+                        right.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        names.push(a);
+                        left.next();
+                        right.next();
+                    }
+                },
+            }
+        }
         names
             .into_iter()
             .filter(|name| mine.get(name) != theirs.get(name))
