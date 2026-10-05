@@ -238,12 +238,12 @@ impl TilesetLookup {
     }
 
     pub fn tileset_index(&self, tile_id: u16) -> Option<u16> {
-        for (idx, b) in self.tileset_bounds.iter().enumerate() {
-            if tile_id >= b.start && tile_id < b.start + b.count {
-                return Some(idx as u16);
-            }
-        }
-        None
+        let bounds = &self.tileset_bounds;
+        let next = bounds.partition_point(|bound| bound.start <= tile_id);
+        let index = next.checked_sub(1)?;
+        let bound = bounds[index];
+        let end = u32::from(bound.start) + u32::from(bound.count);
+        (u32::from(tile_id) < end).then_some(index as u16)
     }
 
     pub fn set_name(&self, tileset_idx: u16) -> Option<&str> {
