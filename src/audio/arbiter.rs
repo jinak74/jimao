@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::rules::sound_ini::{VOLUME_SCALE, control};
 
@@ -355,7 +355,7 @@ pub struct SoundArbiter {
 
     serial: u32,
 
-    buckets: Vec<Vec<u32>>,
+    buckets: Vec<VecDeque<u32>>,
 
     many_sounds: VolumeInterp,
 
@@ -388,7 +388,7 @@ impl SoundArbiter {
             limit_epoch: 0,
             rank_epoch: 0,
             serial: 1,
-            buckets: vec![Vec::new(); PRIORITY_ROWS * VOLUME_BUCKETS],
+            buckets: vec![VecDeque::new(); PRIORITY_ROWS * VOLUME_BUCKETS],
             many_sounds: VolumeInterp::new(VOLUME_SCALE, now_ms),
             handles: BTreeMap::new(),
         }
@@ -936,9 +936,7 @@ impl SoundArbiter {
         for row in 0..priority.clamp(0, PRIORITY_ROWS as i32) as usize {
             for bucket in 0..VOLUME_BUCKETS {
                 let slot = row * VOLUME_BUCKETS + bucket;
-                if let Some(entry) = self.buckets[slot].first().copied() {
-
-                    self.buckets[slot].remove(0);
+                if let Some(entry) = self.buckets[slot].pop_front() {
                     self.entries[entry as usize].bucket_slot = None;
                     return Some(entry);
                 }
@@ -1250,7 +1248,7 @@ impl SoundArbiter {
             if slot >= self.buckets.len() {
                 continue;
             }
-            self.buckets[slot].push(entry_index as u32);
+            self.buckets[slot].push_back(entry_index as u32);
             self.entries[entry_index].bucket_slot = Some(slot);
         }
         self.walk = walk;
