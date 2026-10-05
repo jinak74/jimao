@@ -80,7 +80,7 @@ pub fn lcw_decompress(src: &[u8], dest: &mut [u8]) -> Result<usize, LcwError> {
                 });
             }
 
-            replicate_previous(dest, di, di - distance, count);
+            copy_forward(dest, di - distance, di, count);
             di += count;
         } else if (cmd & 0x40) == 0 {
 
@@ -142,9 +142,7 @@ pub fn lcw_decompress(src: &[u8], dest: &mut [u8]) -> Result<usize, LcwError> {
                         capacity: dest.len(),
                     });
                 }
-                for i in 0..count {
-                    dest[di + i] = dest[abs_pos + i];
-                }
+                copy_forward(dest, abs_pos, di, count);
                 di += count;
             } else {
 
@@ -167,25 +165,33 @@ pub fn lcw_decompress(src: &[u8], dest: &mut [u8]) -> Result<usize, LcwError> {
                         capacity: dest.len(),
                     });
                 }
-                for i in 0..count {
-                    dest[di + i] = dest[abs_pos + i];
-                }
+                copy_forward(dest, abs_pos, di, count);
                 di += count;
             }
         }
     }
 }
 
-fn replicate_previous(dest: &mut [u8], di: usize, src_idx: usize, count: usize) {
-    if di - src_idx == 1 {
-
-        let val: u8 = dest[di - 1];
-        dest[di..di + count].fill(val);
-    } else {
-
-        for i in 0..count {
-            dest[di + i] = dest[src_idx + i];
-        }
+fn copy_forward(dest: &mut [u8], src_idx: usize, dest_idx: usize, count: usize) {
+    if count == 0 || src_idx >= dest_idx {
+        return;
+    }
+    let distance = dest_idx - src_idx;
+    if distance == 1 {
+        let value = dest[src_idx];
+        dest[dest_idx..dest_idx + count].fill(value);
+        return;
+    }
+    if src_idx + count <= dest_idx {
+        dest.copy_within(src_idx..src_idx + count, dest_idx);
+        return;
+    }
+    let mut done = 0;
+    while done < count {
+        let n = distance.min(count - done);
+        let from = src_idx + done;
+        dest.copy_within(from..from + n, dest_idx + done);
+        done += n;
     }
 }
 
