@@ -382,11 +382,31 @@ fn copy_match(dst: &mut [u8], op: usize, distance: usize, count: usize) -> Resul
     if op + count > dst.len() {
         return Err(LzoError::OutputOverflow);
     }
-    let src_start = op - distance;
-    for i in 0..count {
-        dst[op + i] = dst[src_start + i];
-    }
+    copy_forward(dst, op - distance, op, count);
     Ok(())
+}
+
+fn copy_forward(dest: &mut [u8], src_idx: usize, dest_idx: usize, count: usize) {
+    if count == 0 || src_idx >= dest_idx {
+        return;
+    }
+    let distance = dest_idx - src_idx;
+    if distance == 1 {
+        let value = dest[src_idx];
+        dest[dest_idx..dest_idx + count].fill(value);
+        return;
+    }
+    if src_idx + count <= dest_idx {
+        dest.copy_within(src_idx..src_idx + count, dest_idx);
+        return;
+    }
+    let mut done = 0;
+    while done < count {
+        let n = distance.min(count - done);
+        let from = src_idx + done;
+        dest.copy_within(from..from + n, dest_idx + done);
+        done += n;
+    }
 }
 
 #[cfg(all(test, tests_util))]
