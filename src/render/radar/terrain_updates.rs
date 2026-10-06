@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use super::current_cell::CurrentRadarCellAuthority;
 use super::geometry::NativeRadarSurfaceGeometry;
@@ -53,7 +53,7 @@ impl StagedRadarTerrainUpdate {
 #[derive(Debug, Default)]
 pub struct RadarTerrainBacklog {
     cells: Vec<(u16, u16)>,
-    index: BTreeSet<(u16, u16)>,
+    index: HashSet<(u16, u16)>,
     generation: u64,
 }
 
