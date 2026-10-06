@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use swash::scale::outline::Outline;
@@ -8,7 +7,11 @@ use super::RasterGlyph;
 
 const CURVE_STEPS: u8 = 8;
 
-pub(super) fn of_outline(outline: &Outline, phase: [f32; 2]) -> HashSet<(i32, i32)> {
+pub(super) struct LitPixels {
+    points: Vec<(i32, i32)>,
+}
+
+pub(super) fn of_outline(outline: &Outline, phase: [f32; 2]) -> LitPixels {
     let mut segments = segments(outline);
     for segment in &mut segments {
         segment[0] += phase[0];
@@ -17,23 +20,30 @@ pub(super) fn of_outline(outline: &Outline, phase: [f32; 2]) -> HashSet<(i32, i3
     let ys = segments.iter().flat_map(|s| [s[1], s[3]]);
     let (bottom, top) = ys.fold((f32::MAX, f32::MIN), |(b, t), y| (b.min(y), t.max(y)));
     if bottom > top {
-        return HashSet::new();
+        return LitPixels { points: Vec::new() };
     }
     let rows = (phase[1] - top).floor() as i32..(phase[1] - bottom).ceil() as i32;
     lit(&segments, rows, phase[1])
 }
 
-pub(super) fn scaled(lit: &HashSet<(i32, i32)>, scale: f32, phase: f32) -> Option<RasterGlyph> {
-    let columns = lit.iter().map(|&(column, _)| column);
-    let rows = lit.iter().map(|&(_, row)| row);
-    let (first_column, last_column) = (columns.clone().min()?, columns.max()?);
-    let (first_row, last_row) = (rows.clone().min()?, rows.max()?);
+pub(super) fn scaled(lit: &LitPixels, scale: f32, phase: f32) -> Option<RasterGlyph> {
+    if lit.points.is_empty() {
+        return None;
+    }
+    let (mut first_column, mut last_column) = (i32::MAX, i32::MIN);
+    let (mut first_row, mut last_row) = (i32::MAX, i32::MIN);
+    for &(column, row) in &lit.points {
+        first_column = first_column.min(column);
+        last_column = last_column.max(column);
+        first_row = first_row.min(row);
+        last_row = last_row.max(row);
+    }
     let left = (phase + first_column as f32 * scale).floor();
     let top = (first_row as f32 * scale).floor();
     let width = ((phase + (last_column + 1) as f32 * scale).ceil() - left) as usize;
     let height = (((last_row + 1) as f32 * scale).ceil() - top) as usize;
     let mut cover = vec![0.0f32; width * height];
-    for &(column, row) in lit {
+    for &(column, row) in &lit.points {
         let x0 = phase + column as f32 * scale - left;
         let y0 = row as f32 * scale - top;
         let (x1, y1) = (x0 + scale, y0 + scale);
@@ -56,42 +66,50 @@ pub(super) fn scaled(lit: &HashSet<(i32, i32)>, scale: f32, phase: f32) -> Optio
 }
 
 pub(super) fn segments(outline: &Outline) -> Vec<[f32; 4]> {
-    let steps = || (1..=CURVE_STEPS).map(|step| f32::from(step) / f32::from(CURVE_STEPS));
     let mut segments = Vec::new();
     let (mut start, mut pen) = ([0.0; 2], [0.0; 2]);
     for command in outline.path().commands() {
-        let ends: Vec<[f32; 2]> = match command {
+        match command {
             Command::MoveTo(p) => {
                 close_contour(&mut segments, pen, start);
                 (start, pen) = ([p.x, p.y], [p.x, p.y]);
-                continue;
             }
             Command::Close => {
                 close_contour(&mut segments, pen, start);
                 pen = start;
-                continue;
             }
-            Command::LineTo(p) => vec![[p.x, p.y]],
-            Command::QuadTo(c, p) => steps()
-                .map(|t| {
+            Command::LineTo(p) => {
+                let end = [p.x, p.y];
+                segments.push([pen[0], pen[1], end[0], end[1]]);
+                pen = end;
+            }
+            Command::QuadTo(c, p) => {
+                let origin = pen;
+                for step in 1..=CURVE_STEPS {
+                    let t = f32::from(step) / f32::from(CURVE_STEPS);
                     let u = 1.0 - t;
                     let at = |a: f32, b: f32, d: f32| u * u * a + 2.0 * u * t * b + t * t * d;
-                    [at(pen[0], c.x, p.x), at(pen[1], c.y, p.y)]
-                })
-                .collect(),
-            Command::CurveTo(c1, c2, p) => steps()
-                .map(|t| {
+                    let end = [at(origin[0], c.x, p.x), at(origin[1], c.y, p.y)];
+                    segments.push([pen[0], pen[1], end[0], end[1]]);
+                    pen = end;
+                }
+            }
+            Command::CurveTo(c1, c2, p) => {
+                let origin = pen;
+                for step in 1..=CURVE_STEPS {
+                    let t = f32::from(step) / f32::from(CURVE_STEPS);
                     let u = 1.0 - t;
                     let at = |a: f32, b: f32, c: f32, d: f32| {
                         u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
                     };
-                    [at(pen[0], c1.x, c2.x, p.x), at(pen[1], c1.y, c2.y, p.y)]
-                })
-                .collect(),
-        };
-        for end in ends {
-            segments.push([pen[0], pen[1], end[0], end[1]]);
-            pen = end;
+                    let end = [
+                        at(origin[0], c1.x, c2.x, p.x),
+                        at(origin[1], c1.y, c2.y, p.y),
+                    ];
+                    segments.push([pen[0], pen[1], end[0], end[1]]);
+                    pen = end;
+                }
+            }
         }
     }
     close_contour(&mut segments, pen, start);
@@ -104,27 +122,31 @@ fn close_contour(segments: &mut Vec<[f32; 4]>, pen: [f32; 2], start: [f32; 2]) {
     }
 }
 
-fn inside(segments: &[[f32; 4]], at: f32, row: bool) -> Vec<[f32; 2]> {
-    let mut crossings: Vec<(f32, i32)> = segments
-        .iter()
-        .filter_map(|&[x0, y0, x1, y1]| {
-
-            let ([a0, b0], [a1, b1]) = if row {
-                ([y0, x0], [y1, x1])
-            } else {
-                ([x0, y0], [x1, y1])
-            };
-            let crosses = (a0 <= at && at < a1) || (a1 <= at && at < a0);
-            crosses.then(|| {
-                let b = b0 + (at - a0) * (b1 - b0) / (a1 - a0);
-                (b, if a1 > a0 { 1 } else { -1 })
-            })
-        })
-        .collect();
+fn spans_at(
+    segments: &[[f32; 4]],
+    at: f32,
+    row: bool,
+    crossings: &mut Vec<(f32, i32)>,
+    stretches: &mut Vec<[f32; 2]>,
+) {
+    crossings.clear();
+    stretches.clear();
+    for &[x0, y0, x1, y1] in segments {
+        let ([a0, b0], [a1, b1]) = if row {
+            ([y0, x0], [y1, x1])
+        } else {
+            ([x0, y0], [x1, y1])
+        };
+        let crosses = (a0 <= at && at < a1) || (a1 <= at && at < a0);
+        if !crosses {
+            continue;
+        }
+        let b = b0 + (at - a0) * (b1 - b0) / (a1 - a0);
+        crossings.push((b, if a1 > a0 { 1 } else { -1 }));
+    }
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut stretches = Vec::with_capacity(crossings.len());
     let (mut winding, mut start) = (0, 0.0);
-    for (b, direction) in crossings {
+    for &(b, direction) in crossings.iter() {
         if winding == 0 {
             start = b;
         }
@@ -133,35 +155,46 @@ fn inside(segments: &[[f32; 4]], at: f32, row: bool) -> Vec<[f32; 2]> {
             stretches.push([start, b]);
         }
     }
-    stretches
 }
 
-pub(super) fn lit(segments: &[[f32; 4]], rows: Range<i32>, baseline: f32) -> HashSet<(i32, i32)> {
-    let mut lit = HashSet::new();
+pub(super) fn lit(segments: &[[f32; 4]], rows: Range<i32>, baseline: f32) -> LitPixels {
+    let mut points = Vec::new();
+    let mut crossings = Vec::new();
+    let mut stretches = Vec::new();
     for row in rows.clone() {
         let centre = baseline - row as f32 - 0.5;
-        for [start, end] in inside(segments, centre, true) {
+        spans_at(segments, centre, true, &mut crossings, &mut stretches);
+        for &[start, end] in &stretches {
             let (first, last) = ((start - 0.5).ceil() as i32, (end - 0.5).floor() as i32);
             if first <= last {
-                lit.extend((first..=last).map(|column| (column, row)));
+                points.extend((first..=last).map(|column| (column, row)));
             } else {
-                lit.insert((((start + end) / 2.0).floor() as i32, row));
+                points.push((((start + end) / 2.0).floor() as i32, row));
             }
         }
     }
     let xs = segments.iter().flat_map(|s| [s[0], s[2]]);
     let (left, right) = xs.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
     for column in left.floor() as i32..right.ceil() as i32 {
-        for [start, end] in inside(segments, column as f32 + 0.5, false) {
+        spans_at(
+            segments,
+            column as f32 + 0.5,
+            false,
+            &mut crossings,
+            &mut stretches,
+        );
+        for &[start, end] in &stretches {
             let (first, last) = (
                 (baseline - 0.5 - end).ceil() as i32,
                 (baseline - 0.5 - start).floor() as i32,
             );
             let row = (baseline - (start + end) / 2.0).floor() as i32;
             if first > last && rows.contains(&row) {
-                lit.insert((column, row));
+                points.push((column, row));
             }
         }
     }
-    lit
+    points.sort_unstable();
+    points.dedup();
+    LitPixels { points }
 }
