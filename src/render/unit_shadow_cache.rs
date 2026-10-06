@@ -108,22 +108,23 @@ impl UnitAtlas {
                 template.shadow_center,
             )
         };
-        let mut body = vec![0u8; 65536];
-        if !stamp(&mut body) {
-            return None;
-        }
-        let sample_offset = if body_offset == [0, 0] {
-            [0, 0]
-        } else {
-            super::vxl_raster::shadow::body_sample_offset(center?, body_offset)?
-        };
-        super::vxl_raster::shadow::mask_body(
-            &mut pixels,
-            width,
-            offset.map(|v| v as i32),
-            &body,
-            sample_offset,
-        )?;
+        with_shadow_body(|body| {
+            if !stamp(body) {
+                return None;
+            }
+            let sample_offset = if body_offset == [0, 0] {
+                [0, 0]
+            } else {
+                super::vxl_raster::shadow::body_sample_offset(center?, body_offset)?
+            };
+            super::vxl_raster::shadow::mask_body(
+                &mut pixels,
+                width,
+                offset.map(|v| v as i32),
+                body,
+                sample_offset,
+            )
+        })?;
         Some(super::vxl_raster::VxlSprite {
             palette_indices: pixels,
             depth: Vec::new(),
@@ -134,6 +135,20 @@ impl UnitAtlas {
             hd: None,
         })
     }
+}
+
+fn with_shadow_body<R>(body: impl FnOnce(&mut [u8]) -> R) -> R {
+    thread_local! {
+        static BODY: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::new());
+    }
+    BODY.with(|plane| {
+        let mut plane = plane.borrow_mut();
+        if plane.len() != 65536 {
+            plane.resize(65536, 0);
+        }
+        plane.fill(0);
+        body(plane.as_mut_slice())
+    })
 }
 
 pub(crate) fn composite_mask_part(

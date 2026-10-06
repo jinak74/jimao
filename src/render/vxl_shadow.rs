@@ -187,27 +187,54 @@ pub(crate) fn stencil_address(raster: &StencilRaster, column: u32) -> u16 {
 }
 
 pub(crate) fn render_raster(vxl: &VxlFile, raster: &StencilRaster) -> Option<VxlSprite> {
-    let mut visibility = vec![0u8; 65536];
-    for column in stencil_columns(vxl.limbs.get(raster.limb)?)? {
-        let address = usize::from(stencil_address(raster, column));
+    let limb = vxl.limbs.get(raster.limb)?;
+    let spans = limb.native_spans.as_ref()?;
+    let nx = usize::from(limb.size_x);
+    let ny = usize::from(limb.size_y);
+    with_shadow_plane(|visibility| {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = spans
+                    .start_offset
+                    .checked_add((y * nx + x).checked_mul(4)?)?;
+                let start = i32::from_le_bytes(spans.body.get(p..p + 4)?.try_into().ok()?);
+                if start == -1 {
+                    continue;
+                }
+                let address = usize::from(stencil_address(raster, x as u32 | (y as u32) << 8));
+                *visibility.get_mut(address)? = 1;
+                *visibility.get_mut(address + 1)? = 1;
+            }
+        }
+        let [ox, oy, x, y, w, h] = raster.rect;
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for row in y..y + h {
+            let p = (row * 256 + x) as usize;
+            pixels.extend_from_slice(visibility.get(p..p + w as usize)?);
+        }
+        Some(VxlSprite {
+            palette_indices: pixels,
+            depth: Vec::new(),
+            width: w as u32,
+            height: h as u32,
+            offset_x: ox as f32,
+            offset_y: oy as f32,
+            hd: None,
+        })
+    })
+}
 
-        *visibility.get_mut(address)? = 1;
-        *visibility.get_mut(address + 1)? = 1;
+fn with_shadow_plane<R>(body: impl FnOnce(&mut [u8]) -> R) -> R {
+    thread_local! {
+        static PLANE: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::new());
     }
-    let [ox, oy, x, y, w, h] = raster.rect;
-    let mut pixels = Vec::with_capacity((w * h) as usize);
-    for row in y..y + h {
-        let p = (row * 256 + x) as usize;
-        pixels.extend_from_slice(&visibility[p..p + w as usize]);
-    }
-    Some(VxlSprite {
-        palette_indices: pixels,
-        depth: Vec::new(),
-        width: w as u32,
-        height: h as u32,
-        offset_x: ox as f32,
-        offset_y: oy as f32,
-        hd: None,
+    PLANE.with(|plane| {
+        let mut plane = plane.borrow_mut();
+        if plane.len() != 65536 {
+            plane.resize(65536, 0);
+        }
+        plane.fill(0);
+        body(plane.as_mut_slice())
     })
 }
 
