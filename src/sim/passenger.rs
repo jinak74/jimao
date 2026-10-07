@@ -16,6 +16,7 @@ use crate::sim::ares_garrison::ares_occupier_entered;
 use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::refresh_garrison_anims;
 use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::front_vec::FrontVec;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_threat::refresh_spatial_threat;
@@ -40,10 +41,10 @@ use crate::sim::world::{ConcealOutcome, FrameEffects, SimSoundEvent, Simulation,
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PassengerCargo {
 
-    passengers: Vec<u64>,
+    passengers: FrontVec<u64>,
 
     #[serde(default)]
-    passenger_sizes: Vec<f64>,
+    passenger_sizes: FrontVec<f64>,
 
     capacity: u32,
 
@@ -85,8 +86,8 @@ impl CarrierLink {
 impl PassengerCargo {
     pub fn new(capacity: u32, size_limit: f64) -> Self {
         Self {
-            passengers: Vec::new(),
-            passenger_sizes: Vec::new(),
+            passengers: FrontVec::new(),
+            passenger_sizes: FrontVec::new(),
             capacity,
             size_limit,
             total_size: 0,
@@ -99,11 +100,11 @@ impl PassengerCargo {
     }
 
     pub fn passengers(&self) -> &[u64] {
-        &self.passengers
+        self.passengers.as_slice()
     }
 
     pub(crate) fn passenger_sizes(&self) -> &[f64] {
-        &self.passenger_sizes
+        self.passenger_sizes.as_slice()
     }
 
     pub fn capacity(&self) -> u32 {
@@ -138,11 +139,11 @@ impl PassengerCargo {
     }
 
     fn recompute_total_size(&mut self) {
-        self.total_size = Self::cargo_total_size(&self.passenger_sizes);
+        self.total_size = Self::cargo_total_size(self.passenger_sizes.as_slice());
     }
 
     pub(crate) fn recomputed_total_size(&self) -> i32 {
-        Self::cargo_total_size(&self.passenger_sizes)
+        Self::cargo_total_size(self.passenger_sizes.as_slice())
     }
 
     pub(crate) fn size_within_limit(size: f64, limit: f64) -> bool {
@@ -172,12 +173,12 @@ impl PassengerCargo {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_passengers_for_test(&mut self, passengers: Vec<u64>) {
-        self.passengers = passengers;
+        self.passengers = FrontVec::from(passengers);
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_passenger_sizes_for_test(&mut self, sizes: Vec<f64>) {
-        self.passenger_sizes = sizes;
+        self.passenger_sizes = FrontVec::from(sizes);
         self.recompute_total_size();
     }
 
@@ -187,14 +188,19 @@ impl PassengerCargo {
 
     pub fn board_forced_chain(&mut self, head_first: &[(u64, f64)]) {
         self.passengers
-            .splice(0..0, head_first.iter().map(|&(id, _)| id));
+            .prepend(head_first.iter().map(|&(id, _)| id));
         self.passenger_sizes
-            .splice(0..0, head_first.iter().map(|&(_, size)| size));
+            .prepend(head_first.iter().map(|&(_, size)| size));
         self.recompute_total_size();
     }
 
     pub fn disembark(&mut self, stable_id: u64) -> bool {
-        if let Some(pos) = self.passengers.iter().position(|&id| id == stable_id) {
+        if let Some(pos) = self
+            .passengers
+            .as_slice()
+            .iter()
+            .position(|&id| id == stable_id)
+        {
             self.passengers.remove(pos);
             self.passenger_sizes.remove(pos);
             self.recompute_total_size();
@@ -205,14 +211,13 @@ impl PassengerCargo {
     }
 
     pub(crate) fn unload_first(&mut self) -> Option<(u64, f64)> {
-        if self.passengers.is_empty() {
-            None
-        } else {
-            let id = self.passengers.remove(0);
-            let passenger_size = self.passenger_sizes.remove(0);
-            self.recompute_total_size();
-            Some((id, passenger_size))
-        }
+        let id = self.passengers.pop_front()?;
+        let Some(passenger_size) = self.passenger_sizes.pop_front() else {
+            self.passengers.push_front(id);
+            return None;
+        };
+        self.recompute_total_size();
+        Some((id, passenger_size))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -229,7 +234,7 @@ impl PassengerCargo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingOccupants {
-    ids: Vec<u64>,
+    ids: FrontVec<u64>,
     fire_index: i32,
 }
 
@@ -239,7 +244,7 @@ impl BuildingOccupants {
         self.ids.len() as i32
     }
     pub fn ids(&self) -> &[u64] {
-        &self.ids
+        self.ids.as_slice()
     }
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
@@ -274,11 +279,11 @@ impl BuildingOccupants {
     }
 
     fn remove_head(&mut self) -> Option<u64> {
-        (!self.ids.is_empty()).then(|| self.ids.remove(0))
+        self.ids.pop_front()
     }
 
     pub(crate) fn remove_expired(&mut self, id: u64) {
-        if let Some(index) = self.ids.iter().position(|&entry| entry == id) {
+        if let Some(index) = self.ids.as_slice().iter().position(|&entry| entry == id) {
             self.ids.remove(index);
         }
     }
@@ -289,7 +294,7 @@ impl BuildingOccupants {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_ids_for_test(&mut self, ids: Vec<u64>) {
-        self.ids = ids;
+        self.ids = FrontVec::from(ids);
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_fire_index_for_test(&mut self, index: i32) {
@@ -665,7 +670,7 @@ impl PassengerRole {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_occupants_for_test(&mut self, ids: Vec<u64>, raw_fire_index: i32) {
-        self.occupants.ids = ids;
+        self.occupants.ids = FrontVec::from(ids);
         self.occupants.fire_index = raw_fire_index;
     }
 
@@ -1607,7 +1612,7 @@ pub(crate) fn open_topped_riders_follow(
     let Some(cargo) = transport
         .passenger_role()
         .cargo()
-        .filter(|cargo| !cargo.passengers.is_empty())
+        .filter(|cargo| !cargo.passengers().is_empty())
     else {
         return;
     };
@@ -1617,7 +1622,7 @@ pub(crate) fn open_topped_riders_follow(
     {
         return;
     }
-    let (riders, position) = (cargo.passengers.clone(), transport.position);
+    let (riders, position) = (cargo.passengers().to_vec(), transport.position);
     for rider in riders {
         if let Some(entity) = entities.get_mut(rider) {
             entity.position.copy_from(position);
@@ -1646,7 +1651,7 @@ impl Simulation {
         let passengers: Vec<u64> = transport
             .passenger_role()
             .cargo()
-            .map(|cargo| cargo.passengers.clone())
+            .map(|cargo| cargo.passengers().to_vec())
             .unwrap_or_default();
         for passenger in passengers {
 
