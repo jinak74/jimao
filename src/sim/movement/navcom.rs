@@ -4,6 +4,7 @@ use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::front_vec::FrontVec;
 use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::{GameEntity, NameNote};
@@ -56,10 +57,10 @@ pub struct NavigationState {
     suspended_nav_com: Option<NavTargetRef>,
 
     #[serde(default)]
-    nav_queue: Vec<NavTargetRef>,
+    nav_queue: FrontVec<NavTargetRef>,
 
     #[serde(default)]
-    nav_list: Vec<NavTargetRef>,
+    nav_list: FrontVec<NavTargetRef>,
 
     #[serde(default)]
     nav_list_loops: bool,
@@ -144,8 +145,8 @@ impl NavigationState {
             nav_com_aux: None,
             nav_com: None,
             suspended_nav_com: None,
-            nav_queue: Vec::new(),
-            nav_list: Vec::new(),
+            nav_queue: FrontVec::new(),
+            nav_list: FrontVec::new(),
             nav_list_loops: false,
             pending_destination_setter: false,
             threat_avoidance_coefficient: default_threat_avoidance_coefficient(),
@@ -217,13 +218,13 @@ impl NavigationState {
     }
 
     pub fn nav_queue(&self) -> &[NavTargetRef] {
-        &self.nav_queue
+        self.nav_queue.as_slice()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_nav_queue_for_test(&mut self, nav_queue: Vec<NavTargetRef>) {
         NameNote::fixture();
-        self.nav_queue = nav_queue;
+        self.nav_queue = FrontVec::from(nav_queue);
     }
 
     pub(crate) fn clear_nav_queue(&mut self) {
@@ -231,11 +232,11 @@ impl NavigationState {
     }
 
     pub(crate) fn push_nav_queue_front(&mut self, target: NavTargetRef, _: NameNote) {
-        self.nav_queue.insert(0, target);
+        self.nav_queue.push_front(target);
     }
 
     pub(crate) fn pop_nav_queue_front(&mut self) -> Option<NavTargetRef> {
-        (!self.nav_queue.is_empty()).then(|| self.nav_queue.remove(0))
+        self.nav_queue.pop_front()
     }
 
     pub(crate) fn append_nav_queue(&mut self, target: NavTargetRef, _: NameNote) {
@@ -252,7 +253,7 @@ impl NavigationState {
     }
 
     pub(crate) fn nav_list(&self) -> &[NavTargetRef] {
-        &self.nav_list
+        self.nav_list.as_slice()
     }
 
     pub(crate) fn nav_list_loops(&self) -> bool {
@@ -260,7 +261,7 @@ impl NavigationState {
     }
 
     pub(crate) fn prepend_nav_list(&mut self, target: NavTargetRef, _: NameNote) {
-        self.nav_list.insert(0, target);
+        self.nav_list.push_front(target);
     }
 
     pub(crate) fn queue_nav_list(&mut self, target: NavTargetRef, names_self: bool, _: NameNote) {
@@ -276,7 +277,7 @@ impl NavigationState {
 
     pub(crate) fn rotate_nav_list(&mut self, head: NavTargetRef, _: NameNote) {
         if !self.nav_list.is_empty() {
-            self.nav_list.remove(0);
+            self.nav_list.pop_front();
         }
         if self.nav_list_loops {
             self.nav_list.push(head);
@@ -294,7 +295,7 @@ impl NavigationState {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_nav_list_for_test(&mut self, nav_list: Vec<NavTargetRef>, loops: bool) {
         NameNote::fixture();
-        self.nav_list = nav_list;
+        self.nav_list = FrontVec::from(nav_list);
         self.nav_list_loops = loops;
     }
 
