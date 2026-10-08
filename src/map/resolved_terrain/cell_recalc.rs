@@ -792,12 +792,8 @@ impl ResolvedTerrainGrid {
         cell.is_wood_bridge_repair_tile = state.wood_bridge_repair_tile(cell.final_tile_index);
     }
 
-    pub(crate) fn recalc_playfield_attributes(
-        &mut self,
-        bounds: PlayfieldBounds,
-    ) -> Vec<(u16, u16)> {
+    pub(crate) fn recalc_playfield_attributes(&mut self, bounds: PlayfieldBounds) {
         let (cells, native_allocated) = (&mut self.cells, &self.native_allocated);
-        let mut refreshed = Vec::with_capacity(cells.len());
         for (index, cell) in cells.iter_mut().enumerate() {
             if native_allocated
                 .as_ref()
@@ -819,8 +815,6 @@ impl ResolvedTerrainGrid {
                 cell.speed_costs.wheel,
                 cell.terrain_object_occupation,
             );
-            refreshed.push((cell.rx, cell.ry));
         }
-        refreshed
     }
 }

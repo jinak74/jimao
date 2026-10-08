@@ -637,8 +637,7 @@ impl Simulation {
         }
 
         if let Some(bounds) = self.playfield_bounds() {
-            let _ = self
-                .resolved_terrain
+            self.resolved_terrain
                 .as_mut()
                 .expect("validated terrain cache")
                 .recalc_playfield_attributes(bounds);
