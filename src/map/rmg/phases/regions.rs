@@ -269,7 +269,8 @@ fn expand(ctx: &mut RegionCtx<'_>, id: i32, level: u8, passes: i32) -> bool {
 
 fn boundary(ctx: &mut RegionCtx<'_>, id: i32) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
-    for (x, y) in ctx.grid.native_cells().collect::<Vec<_>>() {
+    let walk = ctx.grid.native_cells();
+    for (x, y) in walk {
         if ctx.scratch.get(x, y).region != id {
             continue;
         }
