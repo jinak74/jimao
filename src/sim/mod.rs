@@ -52,6 +52,7 @@ pub(crate) mod estimated_health;
 pub(crate) mod factory_owners;
 pub(crate) mod flashing;
 pub mod frame_profile;
+mod front_vec;
 pub mod game_entity;
 pub(crate) mod house_threat;
 pub(crate) mod hunter_seeker;
