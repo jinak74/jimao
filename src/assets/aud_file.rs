@@ -135,9 +135,7 @@ fn decode_ws_compressed_chunk(data: &[u8], out: &mut Vec<i16>) {
             0b00 => {
 
                 let skip: usize = (byte & 0x3F) as usize;
-                for _ in 0..skip {
-                    out.push(sample);
-                }
+                out.resize(out.len() + skip, sample);
             }
             0b01 => {
 
