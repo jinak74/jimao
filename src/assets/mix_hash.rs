@@ -21,8 +21,27 @@ static CRC32_TABLE: [u32; 256] = {
 };
 
 pub fn mix_hash(name: &str) -> i32 {
-    let upper: Vec<u8> = name.bytes().map(|b| b.to_ascii_uppercase()).collect();
-    crc_engine(&upper) as i32
+    let mut crc = 0xFFFF_FFFF;
+    let mut len = 0usize;
+    let mut fill = 0u8;
+    for byte in name.bytes() {
+        let upper = byte.to_ascii_uppercase();
+        if len % 4 == 0 {
+            fill = upper;
+        }
+        crc = crc32_step(crc, upper);
+        len += 1;
+    }
+    let residue = len % 4;
+    if residue != 0 {
+        crc = crc32_step(crc, residue as u8);
+        let mut padded = residue + 1;
+        while padded < 4 {
+            crc = crc32_step(crc, fill);
+            padded += 1;
+        }
+    }
+    !crc as i32
 }
 
 pub fn crc_engine(data: &[u8]) -> u32 {
@@ -42,23 +61,23 @@ pub fn crc_engine(data: &[u8]) -> u32 {
 }
 
 pub fn westwood_hash(name: &str) -> i32 {
-    let upper: Vec<u8> = name.bytes().map(|b| b.to_ascii_uppercase()).collect();
-    let len: usize = upper.len();
+    let mut bytes = name.bytes().map(|byte| byte.to_ascii_uppercase());
     let mut a: u32 = 0;
-    let mut i: usize = 0;
-
-    while i < len {
+    loop {
         let mut buffer: u32 = 0;
-        for _j in 0..4 {
+        let mut consumed = false;
+        for _ in 0..4 {
             buffer >>= 8;
-            if i < len {
-                buffer = buffer.wrapping_add((upper[i] as u32) << 24);
-                i += 1;
+            if let Some(byte) = bytes.next() {
+                buffer = buffer.wrapping_add(u32::from(byte) << 24);
+                consumed = true;
             }
+        }
+        if !consumed {
+            break;
         }
         a = a.rotate_left(1).wrapping_add(buffer);
     }
-
     a as i32
 }
 
@@ -66,13 +85,14 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc32_update(0xFFFF_FFFF, data)
 }
 
-fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+fn crc32_step(crc: u32, byte: u8) -> u32 {
+    let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+    (crc >> 8) ^ CRC32_TABLE[index]
+}
 
-    let mut at = 0;
-    while at < data.len() {
-        let index: usize = ((crc ^ data[at] as u32) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32_TABLE[index];
-        at += 1;
+fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &byte in data {
+        crc = crc32_step(crc, byte);
     }
     crc
 }
