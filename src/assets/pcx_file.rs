@@ -199,25 +199,26 @@ pub fn encode_direct_rgb(width: u16, height: u16, rgb: &[u8]) -> Result<Vec<u8>,
     out[72..74].copy_from_slice(&height.to_le_bytes());
 
     let width_usize = width as usize;
-    let mut plane = vec![0u8; width_usize];
     for row in 0..height as usize {
         let row_start = row * width_usize * 3;
         for component in 0..3 {
-            for column in 0..width_usize {
-                plane[column] = rgb[row_start + column * 3 + component];
-            }
-            encode_rle_row(&plane, &mut out);
+            let origin = row_start + component;
+            encode_rle_sampled(
+                width_usize,
+                |column| rgb[origin + column * 3],
+                &mut out,
+            );
         }
     }
     Ok(out)
 }
 
-fn encode_rle_row(row: &[u8], out: &mut Vec<u8>) {
+fn encode_rle_sampled(columns: usize, mut sample: impl FnMut(usize) -> u8, out: &mut Vec<u8>) {
     let mut index = 0usize;
-    while index < row.len() {
-        let value = row[index];
+    while index < columns {
+        let value = sample(index);
         let mut run = 1usize;
-        while index + run < row.len() && row[index + run] == value && run < PCX_MAX_RUN {
+        while index + run < columns && sample(index + run) == value && run < PCX_MAX_RUN {
             run += 1;
         }
         if run > 1 || value & PCX_RUN_MARKER == PCX_RUN_MARKER {
@@ -258,7 +259,7 @@ fn decode_pcx_rle(
             }
             let value = encoded[i];
             i += 1;
-            scan.extend(std::iter::repeat_n(value, count));
+            scan.resize(scan.len() + count, value);
         } else {
             scan.push(byte);
         }
@@ -291,18 +292,18 @@ fn decode_direct_rgb_scanlines(
     let width = width as usize;
     let height = height as usize;
     let row_stride = bytes_per_line * 3;
-    let mut pixels = Vec::with_capacity(width * height * 3);
+    let mut pixels = vec![0u8; width * height * 3];
+    let mut dest = 0usize;
     for row in 0..height {
         let row_start = row * row_stride;
         let red_start = row_start;
         let green_start = red_start + bytes_per_line;
         let blue_start = green_start + bytes_per_line;
         for col in 0..width {
-            pixels.extend_from_slice(&[
-                scan[red_start + col],
-                scan[green_start + col],
-                scan[blue_start + col],
-            ]);
+            pixels[dest] = scan[red_start + col];
+            pixels[dest + 1] = scan[green_start + col];
+            pixels[dest + 2] = scan[blue_start + col];
+            dest += 3;
         }
     }
     pixels
