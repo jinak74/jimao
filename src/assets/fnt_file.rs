@@ -276,14 +276,19 @@ fn decode_glyph_bitmap(bitmap: &[u8], width: u32, bitmap_rows: u32, bytes_per_ro
     }
     for (row, out_row) in rgba.chunks_exact_mut(width * 4).enumerate() {
         let row_start = row * bytes_per_row;
-        for (px, out) in out_row.chunks_exact_mut(4).enumerate() {
-            let bit_idx = 7 - (px % 8);
-            let set = bitmap
-                .get(row_start + px / 8)
-                .is_some_and(|byte| (byte >> bit_idx) & 1 != 0);
-            if set {
-                out.fill(255);
+        let mut px = 0usize;
+        while px < width {
+            let Some(&byte) = bitmap.get(row_start + px / 8) else {
+                break;
+            };
+            let bits = (width - px).min(8);
+            for bit in 0..bits {
+                if byte & (1 << (7 - bit)) != 0 {
+                    let at = (px + bit) * 4;
+                    out_row[at..at + 4].fill(255);
+                }
             }
+            px += bits;
         }
     }
     rgba
