@@ -156,11 +156,37 @@ impl Language {
             &self.tag
         };
         let category = plural_rules(tag).category_for(count);
-        [category, PluralCategory::Other]
-            .into_iter()
-            .find_map(|form| self.strings.get(&format!("{key}[{}]", form_name(form))))
-            .or_else(|| self.strings.get(key))
-            .map(String::as_str)
+        self.plural_form(key, category)
+            .or_else(|| self.plural_form(key, PluralCategory::Other))
+            .or_else(|| self.strings.get(key).map(String::as_str))
+    }
+
+    fn plural_form(&self, key: &str, form: PluralCategory) -> Option<&str> {
+        let name = form_name(form);
+        let mut buffer = [0u8; 256];
+        let Some(total) = key
+            .len()
+            .checked_add(name.len())
+            .and_then(|len| len.checked_add(2))
+            .filter(|total| *total <= buffer.len())
+        else {
+            return self
+                .strings
+                .get(&format!("{key}[{name}]"))
+                .map(String::as_str);
+        };
+        buffer[..key.len()].copy_from_slice(key.as_bytes());
+        buffer[key.len()] = b'[';
+        let at = key.len() + 1;
+        buffer[at..at + name.len()].copy_from_slice(name.as_bytes());
+        buffer[total - 1] = b']';
+        match std::str::from_utf8(&buffer[..total]) {
+            Ok(formed) => self.strings.get(formed).map(String::as_str),
+            Err(_) => self
+                .strings
+                .get(&format!("{key}[{name}]"))
+                .map(String::as_str),
+        }
     }
 }
 
@@ -226,19 +252,26 @@ impl Catalog {
     }
 
     fn text(&self, key: &str) -> Option<&str> {
-        let key = key.to_ascii_uppercase();
-        [&*self.selected, self.english()]
-            .into_iter()
-            .find_map(|language| language.strings.get(&key))
-            .map(String::as_str)
+        crate::util::native_string::with_ascii_uppercase(key, |key| catalog_text(self, key))
     }
 
     fn plural(&self, key: &str, count: PluralOperands) -> Option<&str> {
-        let key = key.to_ascii_uppercase();
-        self.selected
-            .plural(&key, count)
-            .or_else(|| self.english().plural(&key, count))
+        crate::util::native_string::with_ascii_uppercase(key, |key| catalog_plural(self, key, count))
     }
+}
+
+fn catalog_text<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a str> {
+    [&*catalog.selected, catalog.english()]
+        .into_iter()
+        .find_map(|language| language.strings.get(key))
+        .map(String::as_str)
+}
+
+fn catalog_plural<'a>(catalog: &'a Catalog, key: &str, count: PluralOperands) -> Option<&'a str> {
+    catalog
+        .selected
+        .plural(key, count)
+        .or_else(|| catalog.english().plural(key, count))
 }
 
 static CATALOG: LazyLock<RwLock<Catalog>> =
