@@ -2979,9 +2979,7 @@ fn apply_theater_letter(name: &str, theater_name: &str) -> String {
     else {
         return name.to_string();
     };
-    let mut chars: Vec<char> = name.chars().collect();
-    chars[1] = letter;
-    chars.into_iter().collect()
+    replace_second_scalar(name, letter)
 }
 
 pub fn theater_shp_names(upper_name: &str, theater_name: &str) -> [String; 2] {
@@ -3019,10 +3017,26 @@ fn apply_generic_letter(name: &str) -> String {
     if name.len() < 2 {
         return name.to_string();
     }
+    replace_second_scalar(name, NEW_THEATER_GENERIC_LETTER)
+}
 
-    let mut chars: Vec<char> = name.chars().collect();
-    chars[1] = NEW_THEATER_GENERIC_LETTER;
-    chars.into_iter().collect()
+fn replace_second_scalar(name: &str, letter: char) -> String {
+    if name.is_ascii() && letter.is_ascii() {
+        let mut owned = name.to_string();
+        // SAFETY: both inputs are ASCII, so byte 1 is a scalar boundary and
+        // replacing it with an ASCII byte keeps the string valid UTF-8.
+        unsafe {
+            if let Some(second) = owned.as_bytes_mut().get_mut(1) {
+                *second = letter as u8;
+            }
+        }
+        return owned;
+    }
+    let mut scalars: Vec<char> = name.chars().collect();
+    if let Some(second) = scalars.get_mut(1) {
+        *second = letter;
+    }
+    scalars.into_iter().collect()
 }
 
 fn folded_entry_name<'a>(
