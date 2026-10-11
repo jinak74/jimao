@@ -251,6 +251,23 @@ pub fn parse_house_roster(
     roster
 }
 
+fn scenario_base_node_key(index: i32) -> ([u8; 4], usize) {
+    let index = u32::try_from(index).unwrap_or(0);
+    let mut bytes = [b'0'; 4];
+    if index < 1000 {
+        bytes[0] = b'0' + (index / 100) as u8;
+        bytes[1] = b'0' + ((index / 10) % 10) as u8;
+        bytes[2] = b'0' + (index % 10) as u8;
+        (bytes, 3)
+    } else {
+        bytes[0] = b'0' + ((index / 1000) % 10) as u8;
+        bytes[1] = b'0' + ((index / 100) % 10) as u8;
+        bytes[2] = b'0' + ((index / 10) % 10) as u8;
+        bytes[3] = b'0' + (index % 10) as u8;
+        (bytes, 4)
+    }
+}
+
 fn parse_scenario_base_plan(
     section: Option<&IniSection>,
     rules: Option<&RuleSet>,
@@ -270,9 +287,9 @@ fn parse_scenario_base_plan(
     }
     let mut nodes = Vec::new();
     for index in 0..node_count.clamp(0, MAX_NODES) {
-        let value = section
-            .read_name(&format!("{index:03}"), 0x80)
-            .unwrap_or("");
+        let (key_bytes, key_len) = scenario_base_node_key(index);
+        let key = std::str::from_utf8(&key_bytes[..key_len]).unwrap_or("");
+        let value = section.read_name(key, 0x80).unwrap_or("");
         let mut tokens = strtok(value, &[',']);
         let type_token = tokens.next().unwrap_or("");
         let type_or_control = if value.starts_with('-') {
