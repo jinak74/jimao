@@ -10,6 +10,12 @@ use crate::util::native_x87::NativeF64Bits;
 
 const SCRIPT_ACTION_CAPACITY: usize = 50;
 const TASK_FORCE_CAPACITY: usize = 6;
+const NUMBERED_KEYS: [&str; SCRIPT_ACTION_CAPACITY] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+    "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46",
+    "47", "48", "49",
+];
 const AI_TRIGGER_TOKEN_COUNT: usize = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -419,8 +425,8 @@ impl TeamAiIniRegistry {
 
             let mut actions = Vec::with_capacity(SCRIPT_ACTION_CAPACITY);
             for key in 0..SCRIPT_ACTION_CAPACITY {
-                let name = key.to_string();
-                let Some(value) = section.read_name(&name, 0x80) else {
+                let name = NUMBERED_KEYS[key];
+                let Some(value) = section.read_name(name, 0x80) else {
                     continue;
                 };
                 let Some([action_id, argument]) = section.read_int_fields_complete(&name, 0x80)
@@ -473,7 +479,7 @@ impl TeamAiIniRegistry {
 
             let mut entries = Vec::with_capacity(TASK_FORCE_CAPACITY);
             for key in 0..TASK_FORCE_CAPACITY {
-                let Some(value) = section.read_name(&key.to_string(), 0x80) else {
+                let Some(value) = section.read_name(NUMBERED_KEYS[key], 0x80) else {
                     continue;
                 };
                 let Some((count, member_type)) = scan_count_and_word(value) else {
