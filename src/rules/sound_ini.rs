@@ -159,7 +159,7 @@ impl SoundDefaults {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SoundEntry {
 
     pub id: String,
@@ -195,11 +195,35 @@ pub struct SoundEntry {
     pub attack: i32,
 
     pub decay: i32,
+
+    list_index: usize,
+}
+
+impl PartialEq for SoundEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.sounds == other.sounds
+            && self.samples_resolved == other.samples_resolved
+            && self.volume == other.volume
+            && self.volume_linear == other.volume_linear
+            && self.priority == other.priority
+            && self.range == other.range
+            && self.min_volume == other.min_volume
+            && self.control == other.control
+            && self.type_flags == other.type_flags
+            && self.limit == other.limit
+            && self.loop_count == other.loop_count
+            && self.delay_ms == other.delay_ms
+            && self.fshift == other.fshift
+            && self.vshift == other.vshift
+            && self.attack == other.attack
+            && self.decay == other.decay
+    }
 }
 
 impl SoundEntry {
 
-    fn unread(name: &str) -> Self {
+    fn unread(name: &str, list_index: usize) -> Self {
         Self {
             id: name.to_string(),
             sounds: Vec::new(),
@@ -219,6 +243,7 @@ impl SoundEntry {
             vshift: 0,
             attack: 0,
             decay: 0,
+            list_index,
         }
     }
 
@@ -348,13 +373,17 @@ impl SoundRegistry {
             let key = value.to_ascii_uppercase();
 
             let previous: Option<SoundEntry> = entries.remove(&key);
-            if previous.is_none() {
+            let list_index = if let Some(previous) = &previous {
+                previous.list_index
+            } else {
+                let list_index = native_order.len();
                 native_order.push(key.clone());
-            }
+                list_index
+            };
             let name = previous
                 .as_ref()
                 .map_or_else(|| value.to_string(), |entry| entry.id.clone());
-            let entry: SoundEntry = read_entry(ini, &name, &defaults, index, previous);
+            let entry: SoundEntry = read_entry(ini, &name, &defaults, index, previous, list_index);
             entries.insert(key, entry);
         }
 
@@ -377,10 +406,8 @@ impl SoundRegistry {
     }
 
     pub fn index_of(&self, sound_id: &str) -> Option<i32> {
-        self.native_order
-            .iter()
-            .position(|key| key.eq_ignore_ascii_case(sound_id))
-            .and_then(|index| i32::try_from(index).ok())
+        self.get(sound_id)
+            .and_then(|entry| i32::try_from(entry.list_index).ok())
     }
 
     pub fn entry_by_index(&self, index: i32) -> Option<&SoundEntry> {
@@ -445,9 +472,10 @@ fn read_entry(
     defaults: &SoundDefaults,
     index: Option<&AudioIndex>,
     previous: Option<SoundEntry>,
+    list_index: usize,
 ) -> SoundEntry {
     let Some(section) = ini.section(name) else {
-        return previous.unwrap_or_else(|| SoundEntry::unread(name));
+        return previous.unwrap_or_else(|| SoundEntry::unread(name, list_index));
     };
 
     let (mut sounds, mut samples_resolved) = previous.map_or((Vec::new(), true), |entry| {
@@ -502,6 +530,7 @@ fn read_entry(
         vshift,
         attack,
         decay,
+        list_index,
     }
 }
 
