@@ -657,13 +657,14 @@ pub(super) fn prepare_raster(
     })
 }
 
-struct Run {
-    skip: u8,
+struct ColumnRuns {
     voxels: Vec<[u8; 2]>,
+    runs: Vec<(u8, u16, u16)>,
 }
 
-fn forward_runs(body: &[u8], mut pos: usize, nz: usize) -> Option<Vec<Run>> {
-    let mut runs = Vec::new();
+fn forward_runs(body: &[u8], mut pos: usize, nz: usize, scratch: &mut ColumnRuns) -> Option<()> {
+    scratch.voxels.clear();
+    scratch.runs.clear();
     let mut z = 0usize;
     while z < nz {
         let skip = *body.get(pos)?;
@@ -673,38 +674,43 @@ fn forward_runs(body: &[u8], mut pos: usize, nz: usize) -> Option<Vec<Run>> {
         if z.checked_add(count)? > nz {
             return None;
         }
-        let mut voxels = Vec::with_capacity(count);
+        let start = u16::try_from(scratch.voxels.len()).ok()?;
+        let len = u16::try_from(count).ok()?;
         for _ in 0..count {
-            voxels.push([*body.get(pos)?, *body.get(pos.checked_add(1)?)?]);
+            scratch
+                .voxels
+                .push([*body.get(pos)?, *body.get(pos.checked_add(1)?)?]);
             pos = pos.checked_add(2)?;
         }
         z += count;
         body.get(pos)?;
         pos = pos.checked_add(1)?;
-        runs.push(Run { skip, voxels });
+        scratch.runs.push((skip, start, len));
     }
-    Some(runs)
+    Some(())
 }
 
-fn backward_matches(body: &[u8], mut pos: usize, nz: usize, forward: &[Run]) -> Option<()> {
+fn backward_matches(body: &[u8], mut pos: usize, nz: usize, forward: &ColumnRuns) -> Option<()> {
     let mut z = 0usize;
-    let mut index = forward.len();
+    let mut index = forward.runs.len();
     while z < nz {
         if index == 0 {
             return None;
         }
         index -= 1;
-        let expected = &forward[index];
+        let (expected_skip, start, len) = forward.runs[index];
         let count = usize::from(*body.get(pos)?);
         pos = pos.checked_sub(1)?;
-        if z.checked_add(count)? > nz || count != expected.voxels.len() {
+        let len = usize::from(len);
+        if z.checked_add(count)? > nz || count != len {
             return None;
         }
+        let voxels = &forward.voxels[usize::from(start)..usize::from(start) + len];
         for offset in 0..count {
             let normal = *body.get(pos)?;
             let color = *body.get(pos.checked_sub(1)?)?;
             pos = pos.checked_sub(2)?;
-            let [expected_color, expected_normal] = expected.voxels[count - 1 - offset];
+            let [expected_color, expected_normal] = voxels[count - 1 - offset];
             if color != expected_color || normal != expected_normal {
                 return None;
             }
@@ -714,7 +720,7 @@ fn backward_matches(body: &[u8], mut pos: usize, nz: usize, forward: &[Run]) -> 
         let skip = *body.get(pos)?;
         pos = pos.saturating_sub(1);
         z = z.checked_add(usize::from(skip))?;
-        if z > nz || skip != expected.skip {
+        if z > nz || skip != expected_skip {
             return None;
         }
     }
@@ -732,18 +738,23 @@ pub(crate) fn section_voxels(limb: &super::VxlLimb) -> Option<SectionVoxels> {
     let [nx, ny, nz] = [limb.size_x, limb.size_y, limb.size_z].map(usize::from);
     let mut voxels = Vec::new();
     let mut skips = Vec::new();
+    let mut forward = ColumnRuns {
+        voxels: Vec::new(),
+        runs: Vec::new(),
+    };
     for column in 0..nx * ny {
         let start = column_offset(body, spans.start_offset, column)?;
         let end = column_offset(body, spans.end_offset, column)?;
         if start < 0 && end < 0 {
             continue;
         }
-        let forward = forward_runs(
+        forward_runs(
             body,
             spans
                 .data_offset
                 .checked_add(usize::try_from(start).ok()?)?,
             nz,
+            &mut forward,
         )?;
         backward_matches(
             body,
@@ -751,18 +762,21 @@ pub(crate) fn section_voxels(limb: &super::VxlLimb) -> Option<SectionVoxels> {
             nz,
             &forward,
         )?;
-        let count: usize = forward.iter().map(|run| run.voxels.len()).sum();
-        if count > 255 || forward.len() > 255 {
+        let count: usize = forward.runs.iter().map(|run| usize::from(run.2)).sum();
+        if count > 255 || forward.runs.len() > 255 {
             return None;
         }
         let first_skip = u32::try_from(skips.len()).ok()?;
-        skips.extend(forward.iter().map(|run| run.skip));
-        let mut place = 0;
-        for (index, run) in forward.iter().enumerate() {
-            for &[color, normal] in &run.voxels {
+        let run_count = forward.runs.len() as u8;
+        skips.extend(forward.runs.iter().map(|run| run.0));
+        let mut place = 0u8;
+        for (index, &(_, voxel_start, voxel_len)) in forward.runs.iter().enumerate() {
+            let voxel_start = usize::from(voxel_start);
+            let voxel_len = usize::from(voxel_len);
+            for &[color, normal] in &forward.voxels[voxel_start..voxel_start + voxel_len] {
                 voxels.push([
                     u32::from_le_bytes([(column % nx) as u8, (column / nx) as u8, color, normal]),
-                    u32::from_le_bytes([place, count as u8, index as u8, forward.len() as u8]),
+                    u32::from_le_bytes([place, count as u8, index as u8, run_count]),
                     first_skip,
                 ]);
                 place += 1;
