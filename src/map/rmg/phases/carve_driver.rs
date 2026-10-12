@@ -68,9 +68,40 @@ fn pick_border_cell(rng: &mut RmgRng, count: i32) -> usize {
     rng.uniform(0, count - 1) as usize
 }
 
+pub(crate) fn connector_slots(regions: &[ConnectorRegion]) -> Vec<usize> {
+    let mut span = 0usize;
+    for region in regions {
+        if let Ok(id) = usize::try_from(region.id) {
+            span = span.max(id.saturating_add(1));
+        }
+    }
+    let mut slots = vec![usize::MAX; span];
+    for (index, region) in regions.iter().enumerate() {
+        if let Ok(id) = usize::try_from(region.id)
+            && slots[id] == usize::MAX
+        {
+            slots[id] = index;
+        }
+    }
+    slots
+}
+
+fn connector_by_id<'a>(
+    regions: &'a [ConnectorRegion],
+    slots: &[usize],
+    id: i32,
+) -> Option<&'a ConnectorRegion> {
+    let id = usize::try_from(id).ok()?;
+    let index = *slots.get(id)?;
+    (index != usize::MAX)
+        .then(|| regions.get(index))
+        .flatten()
+}
+
 pub(crate) fn carve_connectors_for_region(
     ctx: &mut CarveCtx<'_>,
     regions: &[ConnectorRegion],
+    slots: &[usize],
     region: &ConnectorRegion,
     accessibility: i32,
     structures: &mut Vec<(String, i16, i16)>,
@@ -78,7 +109,7 @@ pub(crate) fn carve_connectors_for_region(
 ) -> bool {
     if region.waterish {
         let mut placed_any = false;
-        for (first_id, second_id) in qualified_deck_pairs(regions, region) {
+        for (first_id, second_id) in qualified_deck_pairs(regions, slots, region) {
             placed_any |= bridge_deck::place_low_bridge_deck(
                 ctx, region.id, first_id, second_id, structures, trace,
             );
@@ -88,7 +119,7 @@ pub(crate) fn carve_connectors_for_region(
 
     let mut carved_any = false;
     for &neighbour_id in &region.neighbours {
-        let Some(neighbour) = regions.iter().find(|r| r.id == neighbour_id) else {
+        let Some(neighbour) = connector_by_id(regions, slots, neighbour_id) else {
             continue;
         };
 
@@ -167,10 +198,12 @@ pub(crate) fn connect_regions(
             ),
         })
         .collect();
+    let slots = connector_slots(&connector_regions);
     for region in &connector_regions {
         carve_connectors_for_region(
             ctx,
             &connector_regions,
+            &slots,
             region,
             accessibility,
             structures,
@@ -179,16 +212,17 @@ pub(crate) fn connect_regions(
     }
 }
 
-fn qualified_deck_pairs(regions: &[ConnectorRegion], flood: &ConnectorRegion) -> Vec<(i32, i32)> {
+fn qualified_deck_pairs(
+    regions: &[ConnectorRegion],
+    slots: &[usize],
+    flood: &ConnectorRegion,
+) -> Vec<(i32, i32)> {
     if !flood.waterish {
         return Vec::new();
     }
     let mut pairs = Vec::new();
     for first_index in 0..flood.neighbours.len().saturating_sub(1) {
-        let Some(first) = regions
-            .iter()
-            .find(|candidate| candidate.id == flood.neighbours[first_index])
-        else {
+        let Some(first) = connector_by_id(regions, slots, flood.neighbours[first_index]) else {
             continue;
         };
 
@@ -196,7 +230,7 @@ fn qualified_deck_pairs(regions: &[ConnectorRegion], flood: &ConnectorRegion) ->
             continue;
         }
         for &second_id in &flood.neighbours[first_index + 1..] {
-            let Some(second) = regions.iter().find(|candidate| candidate.id == second_id) else {
+            let Some(second) = connector_by_id(regions, slots, second_id) else {
                 continue;
             };
             if second.waterish

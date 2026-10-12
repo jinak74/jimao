@@ -744,6 +744,7 @@ mod tests {
             assert!(carve_driver::carve_connectors_for_region(
                 &mut ctx,
                 &connector_regions,
+                &carve_driver::connector_slots(&connector_regions),
                 &flood,
                 0,
                 &mut structures,

@@ -473,7 +473,9 @@ pub fn end_area_is_placeable(
 mod tests {
     use super::*;
     use crate::map::playfield::PlayfieldBounds;
-    use crate::map::rmg::phases::carve_driver::{ConnectorRegion, carve_connectors_for_region};
+    use crate::map::rmg::phases::carve_driver::{
+        ConnectorRegion, carve_connectors_for_region, connector_slots,
+    };
     use crate::map::rmg::phases::shore::{SubTile, TileBlock, TileBlocks};
     use crate::map::theater::TheaterCliffRanges;
 
@@ -882,7 +884,15 @@ mod tests {
                 playfield: &playfield,
                 ares: false,
             };
-            carve_connectors_for_region(&mut ctx, regions, flood, 0, &mut structures, &mut trace)
+            carve_connectors_for_region(
+                &mut ctx,
+                regions,
+                &connector_slots(regions),
+                flood,
+                0,
+                &mut structures,
+                &mut trace,
+            )
         };
 
         assert!(!placed);
