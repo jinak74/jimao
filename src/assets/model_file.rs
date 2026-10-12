@@ -416,22 +416,34 @@ impl Model {
     }
 
     pub fn world_matrix_at(&self, node: usize, pose: Option<(usize, f32)>) -> [f32; 16] {
-        let mut chain = Vec::new();
+        const STACK: usize = 32;
+        let mut stack = [[0.0f32; 16]; STACK];
+        let mut depth = 0usize;
+        let mut spilled = Vec::new();
         let mut current = Some(node);
 
         while let Some(index) = current {
-            if chain.len() > self.nodes.len() {
+            if depth + spilled.len() > self.nodes.len() {
                 break;
             }
             let Some(found) = self.nodes.get(index) else {
                 break;
             };
             let posed = pose.and_then(|(animation, time)| self.sample_node(animation, index, time));
-            chain.push(posed.map_or_else(|| found.transform.matrix(), |trs| trs.matrix()));
+            let local = posed.map_or_else(|| found.transform.matrix(), |trs| trs.matrix());
+            if depth < STACK {
+                stack[depth] = local;
+                depth += 1;
+            } else {
+                spilled.push(local);
+            }
             current = self.parents.get(index).copied().flatten();
         }
         let mut world = Trs::default().matrix();
-        for local in chain.iter().rev() {
+        for local in spilled.iter().rev() {
+            world = mul_matrix(&world, local);
+        }
+        for local in stack[..depth].iter().rev() {
             world = mul_matrix(&world, local);
         }
         world
