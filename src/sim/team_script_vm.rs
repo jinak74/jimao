@@ -904,20 +904,28 @@ impl TeamScriptVm {
         else {
             return Vec::new();
         };
-        let mut needed: Vec<TeamMemberTypeIdentity> = task_force
+        let mut remaining: Vec<(TeamMemberTypeIdentity, i32)> = task_force
             .entries
             .iter()
-            .flat_map(|entry| {
-                std::iter::repeat_n(entry.member_type, usize::try_from(entry.count).unwrap_or(0))
-            })
+            .map(|entry| (entry.member_type, entry.count))
             .collect();
         for member in &team.members {
-            let Some(member_type) = member_type(member.id) else {
+            let Some(found) = member_type(member.id) else {
                 continue;
             };
-            if let Some(position) = needed.iter().position(|&needed| needed == member_type) {
-                needed.remove(position);
+            if let Some(slot) = remaining
+                .iter_mut()
+                .find(|slot| slot.0 == found && slot.1 > 0)
+            {
+                slot.1 -= 1;
             }
+        }
+        let mut needed = Vec::new();
+        for (member_type, count) in remaining {
+            needed.extend(std::iter::repeat_n(
+                member_type,
+                usize::try_from(count).unwrap_or(0),
+            ));
         }
         needed
     }
