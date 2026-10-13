@@ -563,18 +563,20 @@ fn hidden_diagonal_cells(
     foundation: &crate::rules::foundation::Foundation,
     occupy_height: i32,
     map_size: Option<(u16, u16)>,
-) -> BTreeSet<(u16, u16)> {
+) -> Vec<(u16, u16)> {
     let depth = occupy_height.saturating_sub(1).max(1);
-    let mut cells = BTreeSet::new();
+    let mut cells = Vec::new();
     for (dx, dy) in foundation.cell_offsets() {
         for k in 0..depth {
             let rx = i32::from(origin.0) + i32::from(dx) - k;
             let ry = i32::from(origin.1) + i32::from(dy) - k;
             if let Some(cell) = hidden_map_cell(rx, ry, map_size) {
-                cells.insert(cell);
+                cells.push(cell);
             }
         }
     }
+    cells.sort_unstable();
+    cells.dedup();
     cells
 }
 
