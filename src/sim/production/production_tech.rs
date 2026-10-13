@@ -681,7 +681,10 @@ pub fn producer_candidates_for_owner_category(
         }
         preferred_factories.push((e.stable_id(), e.position.rx(), e.position.ry(), type_id));
     }
-    preferred_factories.sort_by_key(|a| a.0);
+    debug_assert!(
+        preferred_factories.is_sorted_by_key(|candidate| candidate.0),
+        "owned structure ids are already in stable-id order"
+    );
     preferred_factories
 }
 
