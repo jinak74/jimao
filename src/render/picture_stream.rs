@@ -303,16 +303,17 @@ impl PictureStream {
                 return;
             }
         }
-        let mut by_file: std::collections::BTreeMap<usize, Vec<u32>> = Default::default();
+        let mut by_file = vec![Vec::new(); self.files.len()];
         for slot in std::mem::take(&mut self.wanted) {
             if self.slots[slot as usize].state.load(Ordering::Relaxed) == WANTED {
-                by_file
-                    .entry(self.slots[slot as usize].file)
-                    .or_default()
-                    .push(slot);
+                let file = self.slots[slot as usize].file;
+                by_file[file].push(slot);
             }
         }
-        for (file, mut slots) in by_file {
+        for (file, mut slots) in by_file.into_iter().enumerate() {
+            if slots.is_empty() {
+                continue;
+            }
             if self.files[file].busy || self.jobs.len() >= JOBS_IN_FLIGHT {
                 self.wanted.extend(slots);
                 continue;
