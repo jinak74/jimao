@@ -1301,9 +1301,9 @@ fn mip_chain(width: u32, height: u32, rgba: &[u8], srgb: bool) -> (Vec<u8>, u32)
         (encoded * 255.0).round() as u8
     };
     let mut chain = rgba.to_vec();
-    let mut level: Vec<u8> = rgba.to_vec();
     let (mut w, mut h) = (width.max(1), height.max(1));
     let mut levels = 1;
+    let mut level_at = 0usize;
     while w > 1 || h > 1 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let mut next = vec![0u8; (nw * nh * 4) as usize];
@@ -1314,10 +1314,10 @@ fn mip_chain(width: u32, height: u32, rgba: &[u8], srgb: bool) -> (Vec<u8>, u32)
                 let mut count = 0f32;
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
-                    let at = ((sy * w + sx) * 4) as usize;
-                    let a = f32::from(level[at + 3]) / 255.0;
+                    let at = level_at + ((sy * w + sx) * 4) as usize;
+                    let a = f32::from(chain[at + 3]) / 255.0;
                     for (c, total) in sum.iter_mut().enumerate() {
-                        *total += to_linear(level[at + c]) * a;
+                        *total += to_linear(chain[at + c]) * a;
                     }
                     alpha += a;
                     count += 1.0;
@@ -1333,8 +1333,8 @@ fn mip_chain(width: u32, height: u32, rgba: &[u8], srgb: bool) -> (Vec<u8>, u32)
                 next[at + 3] = (alpha / count * 255.0).round() as u8;
             }
         }
+        level_at = chain.len();
         chain.extend_from_slice(&next);
-        level = next;
         (w, h) = (nw, nh);
         levels += 1;
     }
