@@ -98,40 +98,41 @@ impl XccDatabase {
     }
 
     pub fn build_hash_dictionary(&self) -> Vec<(String, i32)> {
-        let mut dict: Vec<(String, i32)> = self
+        let mut rows: Vec<(i32, usize)> = self
             .entries
             .iter()
-            .map(|entry| {
-                let hash = mix_hash(&entry.filename);
-                (entry.filename.clone(), hash)
-            })
+            .enumerate()
+            .map(|(index, entry)| (mix_hash(&entry.filename), index))
             .collect();
-        dict.sort_by_key(|(_, hash)| *hash);
-        dict.dedup_by_key(|(_, hash)| *hash);
-        dict
+        rows.sort_by_key(|row| row.0);
+        rows.dedup_by_key(|row| row.0);
+        rows.into_iter()
+            .map(|(hash, index)| (self.entries[index].filename.clone(), hash))
+            .collect()
     }
 
     pub fn find(&self, filename: &str) -> Option<&XccEntry> {
-        let upper = filename.to_ascii_uppercase();
         self.entries
             .iter()
-            .find(|e| e.filename.to_ascii_uppercase() == upper)
+            .find(|entry| entry.filename.eq_ignore_ascii_case(filename))
     }
 
     pub fn by_extension(&self, ext: &str) -> Vec<&XccEntry> {
-        let ext_lower = ext.to_ascii_lowercase();
-
-        let dot_ext = if ext_lower.starts_with('.') {
-            ext_lower
-        } else {
-            format!(".{ext_lower}")
-        };
-
+        let bare = ext.strip_prefix('.').unwrap_or(ext);
         self.entries
             .iter()
-            .filter(|e| e.filename.to_ascii_lowercase().ends_with(&dot_ext))
+            .filter(|entry| filename_has_extension(&entry.filename, bare))
             .collect()
     }
+}
+
+fn filename_has_extension(name: &str, bare: &str) -> bool {
+    let name = name.as_bytes();
+    let bare = bare.as_bytes();
+    let Some(dot) = name.len().checked_sub(bare.len().saturating_add(1)) else {
+        return false;
+    };
+    name[dot] == b'.' && name[dot + 1..].eq_ignore_ascii_case(bare)
 }
 
 fn read_null_terminated(data: &[u8], pos: &mut usize) -> Option<String> {
