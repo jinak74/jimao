@@ -110,12 +110,18 @@ impl BasePlanState {
         }
         self.nodes.insert(index, node);
         if drop_later_same_type {
-            let later = self.nodes.split_off(index + 1);
-            self.nodes.extend(
-                later
-                    .into_iter()
-                    .filter(|later| later.type_or_control != node.type_or_control),
-            );
+            let dropped = node.type_or_control;
+            let mut write = index + 1;
+            for read in index + 1..self.nodes.len() {
+                if self.nodes[read].type_or_control == dropped {
+                    continue;
+                }
+                if write != read {
+                    self.nodes[write] = self.nodes[read];
+                }
+                write += 1;
+            }
+            self.nodes.truncate(write);
         }
     }
 
