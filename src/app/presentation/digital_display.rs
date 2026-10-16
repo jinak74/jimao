@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use crate::app::presentation::frame::ObjectRecord;
 use crate::app::presentation::ui_overlays::{
     BuildingBarGeometry, StatusTextOverlayInstances, StatusViewport, foot_select_bracket,
@@ -278,7 +280,8 @@ fn display_text(
     has_shield: bool,
     viewport: StatusViewport,
 ) {
-    let text = value_text(display, value, maximum, ratio, is_infantry);
+    let mut label = LabelBuf::new();
+    let text = value_text(display, value, maximum, ratio, is_infantry, &mut label);
     if display.anchor_vertical == DigitalVerticalAnchor::Top {
         position.1 -= TEXT_HEIGHT + if has_shield { PIPS_HEIGHT } else { 0.0 };
     }
@@ -331,22 +334,71 @@ fn display_text(
     out.texts.push(text_out);
 }
 
-fn value_text(
+struct LabelBuf {
+    stack: [u8; 64],
+    len: usize,
+    heap: String,
+}
+
+impl LabelBuf {
+    fn new() -> Self {
+        Self {
+            stack: [0; 64],
+            len: 0,
+            heap: String::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.heap.clear();
+    }
+
+    fn text(&self) -> &str {
+        if self.heap.is_empty() {
+            std::str::from_utf8(&self.stack[..self.len]).unwrap_or("")
+        } else {
+            self.heap.as_str()
+        }
+    }
+}
+
+impl std::fmt::Write for LabelBuf {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let extra = text.as_bytes();
+        if self.heap.is_empty() && self.len + extra.len() <= self.stack.len() {
+            self.stack[self.len..self.len + extra.len()].copy_from_slice(extra);
+            self.len += extra.len();
+            return Ok(());
+        }
+        if self.heap.is_empty() {
+            let stacked = std::str::from_utf8(&self.stack[..self.len]).unwrap_or("");
+            self.heap.push_str(stacked);
+        }
+        self.heap.push_str(text);
+        Ok(())
+    }
+}
+
+fn value_text<'a>(
     display: &DigitalDisplayType,
     value: i32,
     maximum: i32,
     ratio: f64,
     is_infantry: bool,
-) -> String {
+    label: &'a mut LabelBuf,
+) -> &'a str {
+    label.clear();
     if display.value_as_timer {
-        timer_text(value)
+        let _ = timer_text(value, label);
     } else if display.percentage {
-        format!("{}%", (ratio * 100.0) as i32)
+        let _ = write!(label, "{}%", (ratio * 100.0) as i32);
     } else if display.hide_max_value(is_infantry) {
-        format!("{value}")
+        let _ = write!(label, "{value}");
     } else {
-        format!("{value}/{maximum}")
+        let _ = write!(label, "{value}/{maximum}");
     }
+    label.text()
 }
 
 fn number_base(ratio: f64, condition_yellow: f64, condition_red: f64) -> i32 {
@@ -359,13 +411,19 @@ fn number_base(ratio: f64, condition_yellow: f64, condition_red: f64) -> i32 {
     }
 }
 
-fn timer_text(value: i32) -> String {
+fn timer_text(value: i32, label: &mut LabelBuf) -> std::fmt::Result {
     let minute = value / 60;
     let hour = minute / 60;
     if hour != 0 {
-        format!("{}:{:02}:{:02}", hour, minute % 60, value % 60)
+        write!(
+            label,
+            "{}:{:02}:{:02}",
+            hour,
+            minute % 60,
+            value % 60
+        )
     } else {
-        format!("{}:{:02}", minute % 60, value % 60)
+        write!(label, "{}:{:02}", minute % 60, value % 60)
     }
 }
 
@@ -539,16 +597,27 @@ mod tests {
     #[test]
     fn text_formats_follow_phobos_order() {
         let mut display = display();
-        assert_eq!(value_text(&display, 30, 120, 0.25, false), "30/120");
+        let mut label = LabelBuf::new();
+        assert_eq!(
+            value_text(&display, 30, 120, 0.25, false, &mut label),
+            "30/120"
+        );
         display.percentage = true;
-        assert_eq!(value_text(&display, 30, 120, 0.25, false), "25%");
+        assert_eq!(
+            value_text(&display, 30, 120, 0.25, false, &mut label),
+            "25%"
+        );
         display.percentage = false;
         display.hide_max_value = Some(true);
-        assert_eq!(value_text(&display, 30, 120, 0.25, false), "30");
+        assert_eq!(value_text(&display, 30, 120, 0.25, false, &mut label), "30");
         display.hide_max_value = None;
         display.value_as_timer = true;
-        assert_eq!(timer_text(30), "0:30");
-        assert_eq!(timer_text(3661), "1:01:01");
+        label.clear();
+        timer_text(30, &mut label).unwrap();
+        assert_eq!(label.text(), "0:30");
+        label.clear();
+        timer_text(3661, &mut label).unwrap();
+        assert_eq!(label.text(), "1:01:01");
     }
 
     #[test]
