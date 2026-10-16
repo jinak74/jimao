@@ -49,11 +49,28 @@ pub fn native_listing_over<P: AsRef<Path>>(directories: &[P]) -> std::io::Result
     if let Some(error) = missing.filter(|_| !listed_any) {
         return Err(error);
     }
-    entries.sort_by_cached_key(|path| {
-        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
-        (name.to_ascii_uppercase(), name.to_vec())
+    entries.sort_by(|left, right| {
+        cmp_listing_name(
+            left.file_name().unwrap_or_default().as_encoded_bytes(),
+            right.file_name().unwrap_or_default().as_encoded_bytes(),
+        )
     });
     Ok(entries)
+}
+
+fn cmp_listing_name(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    let shared = left.len().min(right.len());
+    for index in 0..shared {
+        let order = left[index]
+            .to_ascii_uppercase()
+            .cmp(&right[index].to_ascii_uppercase());
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    left.len()
+        .cmp(&right.len())
+        .then_with(|| left.cmp(right))
 }
 
 #[cfg(all(test, tests_util))]
