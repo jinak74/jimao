@@ -62,45 +62,13 @@ impl TerrainAssetCatalog {
             let mut current = [0; 3];
             for read in &terrain.radar_color_read_passes {
                 if let Some(image) = &read.image {
-                    let image_color = *image_colors
-                        .entry(image.to_ascii_uppercase())
-                        .or_insert_with(|| {
-
-                            #[cfg(not(all(
-                                feature = "wasm",
-                                target_arch = "wasm32",
-                                target_os = "unknown"
-                            )))]
-                            if let Some((section, decl)) = art.resolve_declared_picture(image, "") {
-                                return art
-                                    .find_picture(section, decl, theater_name, |file| {
-                                        asset_manager.get_ref(file)
-                                    })
-                                    .and_then(|(_, bytes)| PictureFrames::decode(bytes).ok())
-                                    .and_then(|picture| picture.mean_color(0));
-                            }
-
-                            #[cfg(all(
-                                feature = "wasm",
-                                target_arch = "wasm32",
-                                target_os = "unknown"
-                            ))]
-                            if let Some((section, decl)) = art.resolve_declared_picture(image, "") {
-                                return art
-                                    .find_picture(section, decl, theater_name, |file| {
-                                        asset_manager.get_shared(file)
-                                    })
-                                    .and_then(|(_, bytes)| PictureFrames::decode(&bytes).ok())
-                                    .and_then(|picture| picture.mean_color(0));
-                            }
-
-                            asset_manager
-                                .get_ref(&format!("{image}.SHP"))
-                                .and_then(|bytes| {
-                                    ShpFile::frame_radar_color_from_bytes(bytes, 0).ok()
-                                })
-                        });
-                    if let Some(image_color) = image_color {
+                    if let Some(image_color) = cached_terrain_image_color(
+                        &mut image_colors,
+                        image,
+                        art,
+                        asset_manager,
+                        theater_name,
+                    ) {
                         current = image_color;
                     }
                 }
@@ -188,6 +156,52 @@ impl TerrainAssetCatalog {
             self.bindings.entry(name).or_default().frame_count = Some(frame_count);
         }
     }
+}
+
+fn cached_terrain_image_color(
+    image_colors: &mut BTreeMap<String, Option<[u8; 3]>>,
+    image: &str,
+    art: &ArtRegistry,
+    asset_manager: &AssetManager,
+    theater_name: &str,
+) -> Option<[u8; 3]> {
+    crate::util::native_string::with_ascii_uppercase(image, |key| {
+        if let Some(color) = image_colors.get(key) {
+            return *color;
+        }
+        let color = terrain_image_mean(image, art, asset_manager, theater_name);
+        image_colors.insert(key.to_owned(), color);
+        color
+    })
+}
+
+fn terrain_image_mean(
+    image: &str,
+    art: &ArtRegistry,
+    asset_manager: &AssetManager,
+    theater_name: &str,
+) -> Option<[u8; 3]> {
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    if let Some((section, decl)) = art.resolve_declared_picture(image, "") {
+        return art
+            .find_picture(section, decl, theater_name, |file| asset_manager.get_ref(file))
+            .and_then(|(_, bytes)| PictureFrames::decode(bytes).ok())
+            .and_then(|picture| picture.mean_color(0));
+    }
+
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    if let Some((section, decl)) = art.resolve_declared_picture(image, "") {
+        return art
+            .find_picture(section, decl, theater_name, |file| {
+                asset_manager.get_shared(file)
+            })
+            .and_then(|(_, bytes)| PictureFrames::decode(&bytes).ok())
+            .and_then(|picture| picture.mean_color(0));
+    }
+
+    asset_manager
+        .get_ref(&format!("{image}.SHP"))
+        .and_then(|bytes| ShpFile::frame_radar_color_from_bytes(bytes, 0).ok())
 }
 
 fn canonical_type_id(name: &str) -> Option<String> {
