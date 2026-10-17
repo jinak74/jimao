@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rules::ini_parser::{IniFile, IniSection};
+use crate::util::native_string::with_ascii_uppercase;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersonalityCatalog {
@@ -112,19 +113,17 @@ impl Default for PersonalityDef {
 impl PersonalityDef {
 
     pub fn admits(&self, country: &str) -> bool {
-        self.countries
-            .as_ref()
-            .is_none_or(|countries| countries.contains(&country.to_ascii_uppercase()))
+        self.countries.as_ref().is_none_or(|countries| {
+            with_ascii_uppercase(country, |key| countries.contains(key))
+        })
     }
 
     pub fn weight_percent(&self, trigger_id: &str) -> Option<u16> {
-        self.trigger_weight_percent
-            .get(&trigger_id.to_ascii_uppercase())
-            .copied()
+        with_ascii_uppercase(trigger_id, |key| self.trigger_weight_percent.get(key).copied())
     }
 
     pub fn denies(&self, trigger_id: &str) -> bool {
-        !self.deny.is_empty() && self.deny.contains(&trigger_id.to_ascii_uppercase())
+        !self.deny.is_empty() && with_ascii_uppercase(trigger_id, |key| self.deny.contains(key))
     }
 
     pub fn effective_weight(
@@ -180,7 +179,7 @@ pub enum FeedbackEvent {
 
 impl FeedbackEvent {
     fn parse(token: &str) -> Option<Self> {
-        match token.to_ascii_uppercase().as_str() {
+        with_ascii_uppercase(token, |token| match token {
             "STARTGAME" => Some(Self::StartGame),
             "INTROUBLE" => Some(Self::InTrouble),
             "FIRSTSEEN" => Some(Self::FirstSeen),
@@ -188,7 +187,7 @@ impl FeedbackEvent {
             "DEFEATEDBYLOCALPLAYER" => Some(Self::DefeatedByLocalPlayer),
             "LOST" => Some(Self::Lost),
             _ => None,
-        }
+        })
     }
 }
 
@@ -249,9 +248,7 @@ pub struct CommanderFeedbackRules {
 impl CommanderFeedbackRules {
 
     pub fn assigned(&self, house: &str) -> Option<&str> {
-        self.assign
-            .get(&house.to_ascii_uppercase())
-            .map(String::as_str)
+        with_ascii_uppercase(house, |key| self.assign.get(key).map(String::as_str))
     }
 }
 
@@ -534,14 +531,17 @@ fn parse_feedback_entries(id: &str, section: &IniSection) -> Vec<FeedbackEntry> 
 fn parse_audience(list: &str) -> FeedbackAudience {
     let mut audience = FeedbackAudience(0);
     for token in list.split([',', ' ']).filter(|token| !token.is_empty()) {
-        let bit = match token.to_ascii_uppercase().as_str() {
-            "ALLIES" => FeedbackAudience::ALLIES,
-            "ENEMIES" => FeedbackAudience::ENEMIES,
-            "NEUTRAL" => FeedbackAudience::NEUTRAL,
+        let bit = with_ascii_uppercase(token, |folded| match folded {
+            "ALLIES" => Some(FeedbackAudience::ALLIES),
+            "ENEMIES" => Some(FeedbackAudience::ENEMIES),
+            "NEUTRAL" => Some(FeedbackAudience::NEUTRAL),
             _ => {
                 log::warn!("Entry.To={token} is not ALLIES, ENEMIES or NEUTRAL");
-                continue;
+                None
             }
+        });
+        let Some(bit) = bit else {
+            continue;
         };
         audience = FeedbackAudience(audience.0 | bit.0);
     }
