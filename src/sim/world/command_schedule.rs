@@ -1978,6 +1978,7 @@ fn keep_jumpjets_off_promised_cells(
         return;
     }
     let mut given = std::collections::BTreeSet::new();
+    let mut offsets = None;
     for assignment in assignments {
         let Some(id) = members
             .iter()
@@ -1999,17 +2000,8 @@ fn keep_jumpjets_off_promised_cells(
         };
         let from = assignment.destination;
         if promised(from, &given) {
-            let mut cells: Vec<(i32, i32, i32)> = Vec::new();
-            for dy in -range..=range {
-                for dx in -range..=range {
-                    let distance = dx * dx + dy * dy;
-                    if distance != 0 && distance <= range * range {
-                        cells.push((distance, dy, dx));
-                    }
-                }
-            }
-            cells.sort_unstable();
-            let free = cells.into_iter().find_map(|(_, dy, dx)| {
+            let cells = offsets.get_or_insert_with(|| jumpjet_land_offsets(range));
+            let free = cells.iter().copied().find_map(|(_, dy, dx)| {
                 let x = i16::try_from(i32::from(from.0) + dx)
                     .ok()
                     .filter(|x| *x >= 0)?;
@@ -2048,6 +2040,20 @@ fn keep_jumpjets_off_promised_cells(
         }
         given.insert(assignment.destination);
     }
+}
+
+fn jumpjet_land_offsets(range: i32) -> Vec<(i32, i32, i32)> {
+    let mut cells = Vec::new();
+    for dy in -range..=range {
+        for dx in -range..=range {
+            let distance = dx * dx + dy * dy;
+            if distance != 0 && distance <= range * range {
+                cells.push((distance, dy, dx));
+            }
+        }
+    }
+    cells.sort_unstable();
+    cells
 }
 
 fn due_command_house_order<'a>(
