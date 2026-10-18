@@ -513,7 +513,19 @@ pub fn parse_infantry_sequence_registry(ini: &IniFile) -> InfantrySequenceRegist
 }
 
 pub fn sequence_kind_from_ini_key(key: &str) -> Option<SequenceKind> {
-    match key.to_uppercase().as_str() {
+    if key.is_ascii() && key.len() <= 64 {
+        let mut buffer = [0u8; 64];
+        let len = key.len();
+        buffer[..len].copy_from_slice(key.as_bytes());
+        buffer[..len].make_ascii_uppercase();
+        let upper = std::str::from_utf8(&buffer[..len]).unwrap_or("");
+        return sequence_kind_from_upper(upper);
+    }
+    sequence_kind_from_upper(&key.to_uppercase())
+}
+
+fn sequence_kind_from_upper(key: &str) -> Option<SequenceKind> {
+    match key {
         "READY" | "GUARD" => Some(SequenceKind::Stand),
         "WALK" => Some(SequenceKind::Walk),
         "PRONE" => Some(SequenceKind::Prone),
@@ -697,10 +709,9 @@ pub fn build_sequence_set(def: &InfantrySequenceDef) -> SequenceSet {
     let records: Vec<_> = NATIVE_SEQUENCE_NAMES
         .iter()
         .map(|name| {
-            def.entries
-                .get(&name.to_ascii_uppercase())
-                .copied()
-                .unwrap_or_default()
+            crate::util::native_string::with_ascii_uppercase(name, |key| {
+                def.entries.get(key).copied().unwrap_or_default()
+            })
         })
         .collect();
     build_sequence_set_from_records(&records)
