@@ -230,7 +230,7 @@ impl EffectAssetCatalog {
     }
 
     fn insert(&mut self, name: String, raw: u16, available: u16) {
-        let Some(name) = canonical_asset_id(&name) else {
+        let Some(name) = canonical_owned_asset_id(name) else {
             return;
         };
         self.entries
@@ -610,6 +610,17 @@ fn authoritative_effect_roots(rules: &RuleSet) -> BTreeSet<String> {
 fn canonical_asset_id(name: &str) -> Option<String> {
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_ascii_uppercase())
+}
+
+fn canonical_owned_asset_id(name: String) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() == name.len() && !trimmed.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        return Some(name);
+    }
+    Some(trimmed.to_ascii_uppercase())
 }
 
 #[cfg(all(test, tests_rules_a_n))]
