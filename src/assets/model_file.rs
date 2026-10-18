@@ -373,25 +373,39 @@ pub enum ModelPart {
 impl ModelPart {
 
     pub fn from_name(name: &str) -> Option<Self> {
-        let lower = name.to_ascii_lowercase();
-        let numbered = |prefix: &str| -> Option<u32> {
-            let digits = lower.strip_prefix(prefix)?;
-            if digits.is_empty() {
-                return Some(0);
-            }
-            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            digits.parse().ok()
-        };
-        match lower.as_str() {
-            "body" => Some(Self::Body),
-            "shadow" => Some(Self::Shadow),
-            _ => numbered("turret")
-                .map(Self::Turret)
-                .or_else(|| numbered("barrel").map(Self::Barrel)),
+        if name.eq_ignore_ascii_case("body") {
+            return Some(Self::Body);
         }
+        if name.eq_ignore_ascii_case("shadow") {
+            return Some(Self::Shadow);
+        }
+        numbered_suffix(name, "turret")
+            .map(Self::Turret)
+            .or_else(|| numbered_suffix(name, "barrel").map(Self::Barrel))
     }
+}
+
+fn numbered_suffix(name: &str, prefix: &str) -> Option<u32> {
+    let suffix = strip_ascii_prefix_ignore_case(name, prefix)?;
+    if suffix.is_empty() {
+        return Some(0);
+    }
+    if !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse().ok()
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let name_bytes = name.as_bytes();
+    let prefix_bytes = prefix.as_bytes();
+    if name_bytes.len() < prefix_bytes.len() {
+        return None;
+    }
+    if !name_bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes) {
+        return None;
+    }
+    name.get(prefix_bytes.len()..)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
