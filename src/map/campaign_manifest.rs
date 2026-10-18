@@ -38,6 +38,7 @@ pub struct CampaignManifest {
     pub digest: String,
 
     pub stages: Vec<CampaignStage>,
+    stage_ids: BTreeMap<String, usize>,
     title: LocalizedTitle,
     series: String,
 }
@@ -196,6 +197,17 @@ impl CampaignManifest {
     }
 
     pub fn stage_index(&self, id: &str) -> Option<usize> {
+        let indexed = crate::util::native_string::with_ascii_lowercase(id, |key| {
+            self.stage_ids.get(key).copied()
+        });
+        if let Some(index) = indexed
+            && self
+                .stages
+                .get(index)
+                .is_some_and(|stage| stage.id.eq_ignore_ascii_case(id))
+        {
+            return Some(index);
+        }
         self.stages
             .iter()
             .position(|stage| stage.id.eq_ignore_ascii_case(id))
@@ -303,9 +315,16 @@ impl CampaignManifest {
             .and_then(|name| name.to_str())
             .unwrap_or("campaign")
             .to_owned();
+        let mut stage_ids = BTreeMap::new();
+        for (index, stage) in stages.iter().enumerate() {
+            stage_ids
+                .entry(stage.id.to_ascii_lowercase())
+                .or_insert(index);
+        }
         Ok(Self {
             digest,
             stages,
+            stage_ids,
             title,
             series,
         })

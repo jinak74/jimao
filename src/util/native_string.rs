@@ -34,18 +34,37 @@ pub fn decode_widened_utf8(text: &str) -> Cow<'_, str> {
 }
 
 pub fn with_ascii_uppercase<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
-    if !text.bytes().any(|byte| byte.is_ascii_lowercase()) {
+    with_ascii_case(text, true, f)
+}
+
+pub fn with_ascii_lowercase<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
+    with_ascii_case(text, false, f)
+}
+
+fn with_ascii_case<R>(text: &str, upper: bool, f: impl FnOnce(&str) -> R) -> R {
+    let needs_fold = text.bytes().any(|byte| {
+        if upper {
+            byte.is_ascii_lowercase()
+        } else {
+            byte.is_ascii_uppercase()
+        }
+    });
+    if !needs_fold {
         return f(text);
     }
     let mut buffer = [0u8; 192];
     match buffer.get_mut(..text.len()) {
         Some(key) => {
             key.copy_from_slice(text.as_bytes());
-            key.make_ascii_uppercase();
-            f(std::str::from_utf8(key).expect("ASCII uppercasing keeps UTF-8"))
+            if upper {
+                key.make_ascii_uppercase();
+            } else {
+                key.make_ascii_lowercase();
+            }
+            f(std::str::from_utf8(key).expect("ASCII case folding keeps UTF-8"))
         }
-
-        None => f(&text.to_ascii_uppercase()),
+        None if upper => f(&text.to_ascii_uppercase()),
+        None => f(&text.to_ascii_lowercase()),
     }
 }
 
@@ -352,5 +371,17 @@ mod tests {
         for text in ["TREE01", long.as_str()] {
             with_ascii_uppercase(text, |key| assert!(std::ptr::eq(key, text)));
         }
+    }
+
+    #[test]
+    fn ascii_lowercase_fold_matches_the_heap_answer() {
+        let long = "R".repeat(65);
+        for text in ["Americans", "\u{c9}TE", &long[..64], long.as_str()] {
+            assert_eq!(
+                with_ascii_lowercase(text, str::to_owned),
+                text.to_ascii_lowercase()
+            );
+        }
+        with_ascii_lowercase("already", |key| assert!(std::ptr::eq(key, "already")));
     }
 }
