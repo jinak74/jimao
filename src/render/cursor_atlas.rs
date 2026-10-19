@@ -1014,22 +1014,27 @@ fn os_cursor_image(
 fn nearest_resample(canvas: &[u8], size: (u32, u32), scale: f32) -> Vec<u8> {
     let drawn = drawn_size(size, scale);
     let source = |pixel: u32, length: u32| (((pixel as f32 + 0.5) / scale) as u32).min(length - 1);
-    let mut rgba = Vec::with_capacity((drawn.0 * drawn.1 * 4) as usize);
+    let mut rgba = vec![0u8; (drawn.0 as usize) * (drawn.1 as usize) * 4];
+    let mut cursor = 0usize;
     for y in 0..drawn.1 {
+        let row = source(y, size.1) * size.0;
         for x in 0..drawn.0 {
-            let at = ((source(y, size.1) * size.0 + source(x, size.0)) * 4) as usize;
-            rgba.extend_from_slice(&canvas[at..at + 4]);
+            let at = ((row + source(x, size.0)) * 4) as usize;
+            rgba[cursor..cursor + 4].copy_from_slice(&canvas[at..at + 4]);
+            cursor += 4;
         }
     }
     rgba
 }
 
 fn smooth_resample(source: &[u8], size: (u32, u32), drawn: (u32, u32)) -> Vec<u8> {
-    let columns = resample_weights(size.0, drawn.0);
-    let rows = resample_weights(size.1, drawn.1);
+    let columns = AxisWeights::of(size.0, drawn.0);
+    let rows = AxisWeights::of(size.1, drawn.1);
     let mut rgba = Vec::with_capacity((drawn.0 * drawn.1 * 4) as usize);
-    for row in &rows {
-        for column in &columns {
+    for y in 0..drawn.1 {
+        let row = rows.span(y);
+        for x in 0..drawn.0 {
+            let column = columns.span(x);
             let (mut colour, mut alpha) = ([0.0f32; 3], 0.0f32);
             for &(y, wy) in row {
                 for &(x, wx) in column {
@@ -1053,27 +1058,44 @@ fn smooth_resample(source: &[u8], size: (u32, u32), drawn: (u32, u32)) -> Vec<u8
     rgba
 }
 
-fn resample_weights(length: u32, drawn: u32) -> Vec<Vec<(u32, f32)>> {
-    let ratio = length as f32 / drawn as f32;
-    (0..drawn)
-        .map(|pixel| {
+struct AxisWeights {
+    samples: Vec<(u32, f32)>,
+    starts: Vec<usize>,
+}
+
+impl AxisWeights {
+    fn of(length: u32, drawn: u32) -> Self {
+        let ratio = length as f32 / drawn as f32;
+        let mut samples = Vec::new();
+        let mut starts = Vec::with_capacity(drawn as usize + 1);
+        starts.push(0);
+        for pixel in 0..drawn {
             if ratio >= 1.0 {
                 let (start, end) = (pixel as f32 * ratio, (pixel + 1) as f32 * ratio);
-                (start.floor() as u32..(end.ceil() as u32).min(length))
-                    .filter_map(|source| {
-                        let lo = start.max(source as f32);
-                        let hi = end.min(source as f32 + 1.0);
-                        (hi > lo).then(|| (source, (hi - lo) / ratio))
-                    })
-                    .collect()
+                for source in start.floor() as u32..(end.ceil() as u32).min(length) {
+                    let lo = start.max(source as f32);
+                    let hi = end.min(source as f32 + 1.0);
+                    if hi > lo {
+                        samples.push((source, (hi - lo) / ratio));
+                    }
+                }
             } else {
                 let centre = ((pixel as f32 + 0.5) * ratio - 0.5).clamp(0.0, (length - 1) as f32);
                 let left = centre.floor() as u32;
                 let t = centre - left as f32;
-                vec![(left, 1.0 - t), ((left + 1).min(length - 1), t)]
+                samples.push((left, 1.0 - t));
+                samples.push(((left + 1).min(length - 1), t));
             }
-        })
-        .collect()
+            starts.push(samples.len());
+        }
+        Self { samples, starts }
+    }
+
+    fn span(&self, pixel: u32) -> &[(u32, f32)] {
+        let start = self.starts[pixel as usize];
+        let end = self.starts[pixel as usize + 1];
+        &self.samples[start..end]
+    }
 }
 
 fn bleed_into_holes(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
