@@ -33,13 +33,7 @@ impl PictureSizes<'_> {
             Self::Art(art) => art.picture_size(section),
 
             Self::Ini(ini) => {
-                let found = ini.section(section).or_else(|| {
-                    let name = ini
-                        .section_names()
-                        .into_iter()
-                        .find(|name| name.eq_ignore_ascii_case(section))?;
-                    ini.section(name)
-                })?;
+                let found = ini.section_ignore_ascii_case(section)?;
                 crate::rules::art_data::read_picture_size(section, found)
             }
             Self::None => None,

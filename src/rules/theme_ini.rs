@@ -107,12 +107,7 @@ impl ThemeCatalog {
 }
 
 fn find_section<'a>(ini: &'a IniFile, name: &str) -> Option<&'a IniSection> {
-    ini.section(name).or_else(|| {
-        ini.section_names()
-            .into_iter()
-            .find(|candidate| candidate.eq_ignore_ascii_case(name))
-            .and_then(|candidate| ini.section(candidate))
-    })
+    ini.section_ignore_ascii_case(name)
 }
 
 fn scan_catalog_availability(

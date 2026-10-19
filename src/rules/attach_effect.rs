@@ -12,12 +12,7 @@ fn section_named<'a>(
     pass: &'a IniFile,
     name: &str,
 ) -> Option<&'a crate::rules::ini_parser::IniSection> {
-    pass.section(name).or_else(|| {
-        pass.section_names()
-            .into_iter()
-            .find(|candidate| candidate.eq_ignore_ascii_case(name))
-            .and_then(|candidate| pass.section(candidate))
-    })
+    pass.section_ignore_ascii_case(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

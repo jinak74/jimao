@@ -234,17 +234,12 @@ fn chain(
             continue;
         }
         let base = files.iter().rev().find_map(|file| {
-            file.section_names()
-                .into_iter()
-                .find(|section| section.eq_ignore_ascii_case(&name))
-                .and_then(|section| file.section(section))
-                .and_then(|section| {
-                    section
-                        .keys()
-                        .find(|key| key.eq_ignore_ascii_case("Base"))
-                        .and_then(|key| section.read_name(key, VALUE_CAPACITY))
-                        .map(|base| base.trim().to_owned())
-                })
+            let section = file.first_section_ignore_ascii_case(&name)?;
+            section
+                .keys()
+                .find(|key| key.eq_ignore_ascii_case("Base"))
+                .and_then(|key| section.read_name(key, VALUE_CAPACITY))
+                .map(|base| base.trim().to_owned())
         });
         let base = match base {
             Some(base) if !exists(files, &base) => {

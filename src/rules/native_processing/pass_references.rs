@@ -575,13 +575,7 @@ impl RulesPassProcessor {
             let Some(name) = list.read_name(key, 2048) else {
                 continue;
             };
-            let section = pass.section(name).or_else(|| {
-                pass.section_names()
-                    .into_iter()
-                    .find(|candidate| candidate.eq_ignore_ascii_case(name))
-                    .and_then(|candidate| pass.section(candidate))
-            });
-            let Some(section) = section else {
+            let Some(section) = pass.section_ignore_ascii_case(name) else {
                 continue;
             };
             for weapon_key in ["ExpireWeapon", "RevengeWeapon"] {

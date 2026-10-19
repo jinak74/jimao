@@ -459,6 +459,17 @@ impl IniFile {
             .and_then(|index| self.sections.get(index))
     }
 
+    pub fn section_ignore_ascii_case(&self, name: &str) -> Option<&IniSection> {
+        self.section(name)
+            .or_else(|| self.first_section_ignore_ascii_case(name))
+    }
+
+    pub fn first_section_ignore_ascii_case(&self, name: &str) -> Option<&IniSection> {
+        self.sections
+            .iter()
+            .find(|section| section.name.eq_ignore_ascii_case(name))
+    }
+
     pub fn section_or_empty(&self, name: &str) -> &IniSection {
         self.section(name).unwrap_or(IniSection::empty())
     }

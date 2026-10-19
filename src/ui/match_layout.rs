@@ -769,10 +769,7 @@ pub fn map_parts(
 }
 
 fn find_section<'a>(ini: &'a IniFile, name: &str) -> Option<&'a IniSection> {
-    ini.section_names()
-        .into_iter()
-        .find(|section| section.eq_ignore_ascii_case(name))
-        .and_then(|section| ini.section(section))
+    ini.first_section_ignore_ascii_case(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
