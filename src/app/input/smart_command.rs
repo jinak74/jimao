@@ -133,14 +133,11 @@ fn detect_mode(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Option<Sm
         return Some(SmartMode::Transport);
     }
 
-    let roles: Vec<Option<SmartMode>> = actors
-        .iter()
-        .map(|actor| role_of(sim, rules, actor))
-        .collect();
-    let Some(first) = roles[0] else {
+    let mut roles = actors.iter().map(|actor| role_of(sim, rules, actor));
+    let Some(first) = roles.next().flatten() else {
         return None;
     };
-    if !roles.iter().all(|role| *role == Some(first)) {
+    if roles.any(|role| role != Some(first)) {
         return None;
     }
 
@@ -158,8 +155,12 @@ struct ReactorTarget {
     free: u32,
 }
 
-fn nearby_reactors(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Vec<ReactorTarget> {
-    let mut out = Vec::new();
+fn visit_nearby_reactors(
+    sim: &Simulation,
+    rules: &RuleSet,
+    actors: &[Actor],
+    mut visit: impl FnMut(u64, [i32; 2], u32) -> bool,
+) -> bool {
     for entity in sim.entities().values_of_category(EntityCategory::Structure) {
         if !entity.is_alive() || entity.death.is_dying() {
             continue;
@@ -183,21 +184,28 @@ fn nearby_reactors(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Vec<R
         if actors
             .iter()
             .any(|actor| in_range(actor.pos, pos, REACTOR_RANGE_CELLS))
+            && visit(entity.stable_id(), pos, free)
         {
-            out.push(ReactorTarget {
-                target: Target {
-                    id: entity.stable_id(),
-                    pos,
-                },
-                free,
-            });
+            return true;
         }
     }
+    false
+}
+
+fn nearby_reactors(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> Vec<ReactorTarget> {
+    let mut out = Vec::new();
+    visit_nearby_reactors(sim, rules, actors, |id, pos, free| {
+        out.push(ReactorTarget {
+            target: Target { id, pos },
+            free,
+        });
+        false
+    });
     out
 }
 
 fn nearby_infantry_absorb(sim: &Simulation, rules: &RuleSet, actors: &[Actor]) -> bool {
-    !nearby_reactors(sim, rules, actors).is_empty()
+    visit_nearby_reactors(sim, rules, actors, |_, _, _| true)
 }
 
 fn role_of(sim: &Simulation, rules: &RuleSet, actor: &Actor) -> Option<SmartMode> {
@@ -346,20 +354,20 @@ fn spread(actors: &[Actor], targets: &[Target], slots: u32) -> Vec<(u64, u64)> {
     // At most one order per actor, capped by MAX_ORDERS.
     let mut orders = Vec::with_capacity(actors.len().min(MAX_ORDERS));
     for actor in actors {
-        let mut best: Option<usize> = None;
+        let mut best: Option<(usize, u32, i64)> = None;
         for (index, target) in targets.iter().enumerate() {
             if assigned[index] >= slots {
                 continue;
             }
             let candidate = (assigned[index], dist_sq(actor.pos, target.pos));
             let replace = best
-                .map(|cur| candidate < (assigned[cur], dist_sq(actor.pos, targets[cur].pos)))
+                .map(|(_, load, dist)| candidate < (load, dist))
                 .unwrap_or(true);
             if replace {
-                best = Some(index);
+                best = Some((index, candidate.0, candidate.1));
             }
         }
-        if let Some(index) = best {
+        if let Some((index, _, _)) = best {
             assigned[index] += 1;
             orders.push((actor.id, targets[index].id));
         }
@@ -383,20 +391,20 @@ fn spread_by_capacity(actors: &[Actor], targets: &[ReactorTarget]) -> Vec<(u64, 
     let mut assigned = vec![0_u32; targets.len()];
     let mut orders = Vec::with_capacity(actors.len().min(MAX_ORDERS));
     for actor in actors {
-        let mut best: Option<usize> = None;
+        let mut best: Option<(usize, u32, i64)> = None;
         for (index, target) in plain.iter().enumerate() {
             if assigned[index] >= caps[index] {
                 continue;
             }
             let candidate = (assigned[index], dist_sq(actor.pos, target.pos));
             let replace = best
-                .map(|cur| candidate < (assigned[cur], dist_sq(actor.pos, plain[cur].pos)))
+                .map(|(_, load, dist)| candidate < (load, dist))
                 .unwrap_or(true);
             if replace {
-                best = Some(index);
+                best = Some((index, candidate.0, candidate.1));
             }
         }
-        if let Some(index) = best {
+        if let Some((index, _, _)) = best {
             assigned[index] += 1;
             orders.push((actor.id, plain[index].id));
         }
