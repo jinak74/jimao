@@ -9,6 +9,9 @@ pub fn widen_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn narrow_widened(text: &str) -> Vec<u8> {
+    if text.is_ascii() {
+        return text.as_bytes().to_vec();
+    }
     text.chars()
         .map(|scalar| u8::try_from(u32::from(scalar)).unwrap_or(b'?'))
         .collect()
