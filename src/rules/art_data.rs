@@ -1179,6 +1179,14 @@ pub(crate) fn read_infantry_discharge_frames(section: &IniSection, frames: &mut 
     frames[3] = section.read_int("SecondaryProne", frames[3]);
 }
 
+#[derive(Clone, Copy)]
+struct AnimShpBind {
+    art_body_read: bool,
+    shadow: bool,
+    explicit_end: Option<i32>,
+    explicit_loop_end: Option<i32>,
+}
+
 impl ArtRegistry {
 
     pub fn from_ini(ini: &IniFile) -> Self {
@@ -1762,17 +1770,26 @@ impl ArtRegistry {
             if !visited.insert(name.clone()) || self.scheduler_anim_types.contains(&name) {
                 continue;
             }
-            let Some(config) = self.anim_runtime_configs.get(&name).cloned() else {
+            let Some(config) = self.anim_runtime_configs.get(&name) else {
                 skipped += 1;
                 log::warn!("AnimClass animation [{name}] has no AnimType and will draw nothing");
                 continue;
             };
-            self.bind_one_anim_asset(&name, &config, asset_manager, theater_ext, theater_name);
-            pending.extend(config.next.iter().cloned());
-            pending.extend(config.trailer_anim.iter().cloned());
-            pending.extend(config.bounce_anim.iter().cloned());
-            pending.extend(config.expire_anim.iter().cloned());
-            pending.extend(config.spawns.iter().cloned());
+            let bounds = AnimShpBind {
+                art_body_read: config.art_body_read,
+                shadow: config.shadow,
+                explicit_end: config.explicit_end,
+                explicit_loop_end: config.explicit_loop_end,
+            };
+            let links = [
+                config.next.clone(),
+                config.trailer_anim.clone(),
+                config.bounce_anim.clone(),
+                config.expire_anim.clone(),
+                config.spawns.clone(),
+            ];
+            self.bind_one_anim_asset(&name, bounds, asset_manager, theater_ext, theater_name);
+            pending.extend(links.into_iter().flatten());
             self.scheduler_anim_types.insert(name);
         }
         skipped
@@ -1781,7 +1798,7 @@ impl ArtRegistry {
     fn bind_one_anim_asset(
         &mut self,
         name: &str,
-        config: &AnimTypeRuntimeConfig,
+        bounds: AnimShpBind,
         asset_manager: &crate::assets::asset_manager::AssetManager,
         theater_ext: &str,
         theater_name: &str,
@@ -1802,7 +1819,7 @@ impl ArtRegistry {
         {
             self.bind_one_anim_picture(
                 name,
-                config,
+                bounds,
                 &decl,
                 &candidates,
                 asset_manager,
@@ -1830,7 +1847,7 @@ impl ArtRegistry {
             }
             Some(bytes)
         });
-        if !config.art_body_read && data.is_none() {
+        if !bounds.art_body_read && data.is_none() {
 
             self.anim_folder_files.remove(name);
             return;
@@ -1841,7 +1858,7 @@ impl ArtRegistry {
                 .unwrap_or(0)
         };
         let raw_count = header_word(data, 6);
-        if !config.art_body_read {
+        if !bounds.art_body_read {
 
             let bound = self.anim_runtime_configs.get_mut(name).unwrap();
             bound.raw_shp_frame_count = Some(raw_count);
@@ -1868,15 +1885,15 @@ impl ArtRegistry {
         let (mut loaded_end, mut loaded_loop_end) = if bounds_data.is_some() {
             resolve_loaded_bounds(
                 bounds_count,
-                config.shadow,
-                config.explicit_end,
-                config.explicit_loop_end,
+                bounds.shadow,
+                bounds.explicit_end,
+                bounds.explicit_loop_end,
             )
         } else {
 
             (
-                config.explicit_end.unwrap_or(0),
-                config.explicit_loop_end.unwrap_or(0),
+                bounds.explicit_end.unwrap_or(0),
+                bounds.explicit_loop_end.unwrap_or(0),
             )
         };
         let mut middle = bounds_count / 2;
@@ -1893,7 +1910,7 @@ impl ArtRegistry {
         {
 
             let post_count = header_word(Some(post_data), 6);
-            let (post_end, _) = resolve_loaded_bounds(post_count, config.shadow, None, None);
+            let (post_end, _) = resolve_loaded_bounds(post_count, bounds.shadow, None, None);
             if loaded_end == 0 {
                 loaded_end = post_end;
             }
@@ -1922,7 +1939,7 @@ impl ArtRegistry {
     fn bind_one_anim_picture(
         &mut self,
         name: &str,
-        config: &AnimTypeRuntimeConfig,
+        bounds: AnimShpBind,
         decl: &PictureDecl,
         candidates: &[String],
         asset_manager: &crate::assets::asset_manager::AssetManager,
@@ -1957,7 +1974,7 @@ impl ArtRegistry {
         );
         self.note_anim_folder_files(name, folder_files);
         let raw_count = header.as_ref().map_or(0, |header| header.frames);
-        if !config.art_body_read {
+        if !bounds.art_body_read {
             if header.is_none() {
                 return;
             }
@@ -1970,14 +1987,14 @@ impl ArtRegistry {
         let (loaded_end, loaded_loop_end) = if header.is_some() {
             resolve_loaded_bounds(
                 raw_count,
-                config.shadow,
-                config.explicit_end,
-                config.explicit_loop_end,
+                bounds.shadow,
+                bounds.explicit_end,
+                bounds.explicit_loop_end,
             )
         } else {
             (
-                config.explicit_end.unwrap_or(0),
-                config.explicit_loop_end.unwrap_or(0),
+                bounds.explicit_end.unwrap_or(0),
+                bounds.explicit_loop_end.unwrap_or(0),
             )
         };
         let bound = self.anim_runtime_configs.get_mut(name).unwrap();
@@ -2271,32 +2288,29 @@ impl ArtRegistry {
             if !resolved.insert(name.clone()) {
                 continue;
             }
-            let config = self
-                .anim_runtime_configs
-                .get_or_insert_with(name.clone(), || {
+            let (bounds, links) = {
+                let config = self.anim_runtime_configs.get_or_insert_with(name.clone(), || {
                     gained_config = true;
                     unread_anim_type_config(&name)
-                })
-                .clone();
-            self.bind_one_anim_asset(&name, &config, asset_manager, theater_ext, theater_name);
-
-            if let Some(next) = config.next {
-                pending.push_back(next);
-            }
-            if let Some(trailer) = config.trailer_anim {
-                pending.push_back(trailer);
-            }
-
-            if let Some(bounce) = config.bounce_anim {
-                pending.push_back(bounce);
-            }
-            if let Some(expire) = config.expire_anim {
-                pending.push_back(expire);
-            }
-
-            if let Some(child) = config.spawns {
-                pending.push_back(child);
-            }
+                });
+                (
+                    AnimShpBind {
+                        art_body_read: config.art_body_read,
+                        shadow: config.shadow,
+                        explicit_end: config.explicit_end,
+                        explicit_loop_end: config.explicit_loop_end,
+                    },
+                    [
+                        config.next.clone(),
+                        config.trailer_anim.clone(),
+                        config.bounce_anim.clone(),
+                        config.expire_anim.clone(),
+                        config.spawns.clone(),
+                    ],
+                )
+            };
+            self.bind_one_anim_asset(&name, bounds, asset_manager, theater_ext, theater_name);
+            pending.extend(links.into_iter().flatten());
         }
 
         self.scheduler_anim_types = resolved;
