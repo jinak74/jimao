@@ -51,7 +51,7 @@ pub fn parse_events(ini: &IniFile) -> EventMap {
         let raw_value = section.read_string(key, "", 512);
         let id = key.to_string();
         let fields: Vec<String> = strtok(&raw_value, &[',']).map(str::to_string).collect();
-        let conditions = parse_event_conditions(&raw_value);
+        let conditions = event_conditions(&fields);
         events.insert(
             id.clone(),
             MapEvent {
@@ -68,9 +68,9 @@ pub fn parse_events(ini: &IniFile) -> EventMap {
     events
 }
 
-fn parse_event_conditions(raw: &str) -> Vec<EventCondition> {
+fn event_conditions(fields: &[String]) -> Vec<EventCondition> {
     let number = crt_atoi;
-    let mut tokens = strtok(raw, &[',']);
+    let mut tokens = fields.iter().map(String::as_str);
     let count = tokens.next().map(number).unwrap_or(0);
     let mut conditions = Vec::with_capacity(usize::try_from(count.max(0)).unwrap_or(0));
     for _ in 0..count {
