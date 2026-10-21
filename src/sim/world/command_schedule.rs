@@ -2063,13 +2063,14 @@ fn due_command_house_order<'a>(
     execute_tick: u64,
 ) -> Vec<InternedId> {
     let mut house_order = houses.order().to_vec();
+    let mut members: std::collections::HashSet<InternedId> = house_order.iter().copied().collect();
     for command in commands.into_iter().filter(|command| {
         crate::sim::world::Simulation::command_uses_frame_ingress(
             &command.payload,
             session.execution_topology().is_lockstep(),
         ) && command.execute_tick <= execute_tick
     }) {
-        if !house_order.contains(&command.owner) {
+        if members.insert(command.owner) {
             house_order.push(command.owner);
         }
     }
