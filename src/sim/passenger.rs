@@ -1605,25 +1605,34 @@ pub(crate) fn open_topped_riders_follow(
     rules: &RuleSet,
     interner: &StringInterner,
 ) {
-    let Some(transport) = entities.get(transport_id) else {
+    let Some((count, position)) = entities.get(transport_id).and_then(|transport| {
+        let count = transport
+            .passenger_role()
+            .cargo()
+            .map(|cargo| cargo.passengers().len())
+            .unwrap_or(0);
+        if count == 0 {
+            return None;
+        }
+        if !interner
+            .object_type(transport.type_ref(), rules)
+            .is_some_and(|object| object.open_topped)
+        {
+            return None;
+        }
+        Some((count, transport.position))
+    }) else {
         return;
     };
-
-    let Some(cargo) = transport
-        .passenger_role()
-        .cargo()
-        .filter(|cargo| !cargo.passengers().is_empty())
-    else {
-        return;
-    };
-    if !interner
-        .object_type(transport.type_ref(), rules)
-        .is_some_and(|object| object.open_topped)
-    {
-        return;
-    }
-    let (riders, position) = (cargo.passengers().to_vec(), transport.position);
-    for rider in riders {
+    for index in 0..count {
+        let Some(rider) = entities.get(transport_id).and_then(|transport| {
+            transport
+                .passenger_role()
+                .cargo()
+                .and_then(|cargo| cargo.passengers().get(index).copied())
+        }) else {
+            break;
+        };
         if let Some(entity) = entities.get_mut(rider) {
             entity.position.copy_from(position);
         }
