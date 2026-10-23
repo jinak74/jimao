@@ -9,9 +9,11 @@
 )]
 
 pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-
-    let mut sextet_buf: Vec<u8> = Vec::with_capacity(input.len());
-    let mut padding: usize = 0;
+    let mut group = [0u8; 4];
+    let mut filled = 0usize;
+    let mut sextets = 0usize;
+    let mut padding = 0usize;
+    let mut output = Vec::with_capacity(input.len() / 4 * 3);
 
     for ch in input.chars() {
         if ch.is_ascii_whitespace() {
@@ -25,49 +27,48 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
             return Err("Invalid base64: data after padding".into());
         }
         let val = sextet(ch).ok_or_else(|| format!("Invalid base64 character: {ch:?}"))?;
-        sextet_buf.push(val);
-    }
-
-    if !(sextet_buf.len() + padding).is_multiple_of(4) {
-        return Err(format!(
-            "Invalid base64: length {} (+ {} padding) is not a multiple of 4",
-            sextet_buf.len(),
-            padding
-        ));
-    }
-
-    let full_groups: usize = sextet_buf.len() / 4;
-    let remainder: usize = sextet_buf.len() % 4;
-    let mut output: Vec<u8> = Vec::with_capacity(full_groups * 3 + 2);
-
-    for group in sextet_buf.chunks(4) {
-        if group.len() == 4 {
-            let combined: u32 = (group[0] as u32) << 18
-                | (group[1] as u32) << 12
-                | (group[2] as u32) << 6
-                | (group[3] as u32);
-            output.push((combined >> 16) as u8);
-            output.push((combined >> 8) as u8);
-            output.push(combined as u8);
-        } else if group.len() == 3 {
-
-            let combined: u32 =
-                (group[0] as u32) << 18 | (group[1] as u32) << 12 | (group[2] as u32) << 6;
-            output.push((combined >> 16) as u8);
-            output.push((combined >> 8) as u8);
-        } else if group.len() == 2 {
-
-            let combined: u32 = (group[0] as u32) << 18 | (group[1] as u32) << 12;
-            output.push((combined >> 16) as u8);
+        group[filled] = val;
+        filled += 1;
+        sextets += 1;
+        if filled == 4 {
+            push_decoded(&mut output, &group, 3);
+            filled = 0;
         }
     }
 
-    if remainder == 0 && padding > 0 {
-        let trim: usize = output.len().saturating_sub(padding);
-        output.truncate(trim);
+    if !(sextets + padding).is_multiple_of(4) {
+        return Err(format!(
+            "Invalid base64: length {} (+ {} padding) is not a multiple of 4",
+            sextets, padding
+        ));
+    }
+
+    if filled == 3 {
+        group[3] = 0;
+        push_decoded(&mut output, &group, 2);
+    } else if filled == 2 {
+        group[2] = 0;
+        group[3] = 0;
+        push_decoded(&mut output, &group, 1);
+    } else if filled == 0 && padding > 0 {
+        output.truncate(output.len().saturating_sub(padding));
     }
 
     Ok(output)
+}
+
+fn push_decoded(output: &mut Vec<u8>, group: &[u8; 4], bytes: usize) {
+    let combined = (u32::from(group[0]) << 18)
+        | (u32::from(group[1]) << 12)
+        | (u32::from(group[2]) << 6)
+        | u32::from(group[3]);
+    output.push((combined >> 16) as u8);
+    if bytes >= 2 {
+        output.push((combined >> 8) as u8);
+    }
+    if bytes == 3 {
+        output.push(combined as u8);
+    }
 }
 
 fn sextet(ch: char) -> Option<u8> {
