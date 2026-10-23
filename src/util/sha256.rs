@@ -43,15 +43,12 @@ impl Sha256 {
             self.compress(&block);
             self.block_len = 0;
         }
-        while bytes.len() >= 64 {
-            let (block, remaining) = bytes.split_at(64);
-            let mut owned = [0_u8; 64];
-            owned.copy_from_slice(block);
-            self.compress(&owned);
-            bytes = remaining;
+        let (blocks, rest) = bytes.as_chunks::<64>();
+        for block in blocks {
+            self.compress(block);
         }
-        self.block[..bytes.len()].copy_from_slice(bytes);
-        self.block_len = bytes.len();
+        self.block[..rest.len()].copy_from_slice(rest);
+        self.block_len = rest.len();
     }
 
     pub fn finalize(mut self) -> [u8; 32] {
