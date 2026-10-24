@@ -83,6 +83,11 @@ fn idct_row_munge(v: i32) -> i32 {
 }
 
 fn idct_row_to_u8(scratch: &[i32; 64], dst: &mut [u8], row: usize, stride: usize) {
+    let base = row * stride;
+    if let Some(dc) = row_dc_coeff(scratch, row) {
+        dst[base..base + 8].fill(idct_row_munge(dc) as u8);
+        return;
+    }
     let s_idx = [
         row * 8,
         row * 8 + 1,
@@ -96,13 +101,20 @@ fn idct_row_to_u8(scratch: &[i32; 64], dst: &mut [u8], row: usize, stride: usize
     let mut tmp = [0i32; 8];
     let d_idx = [0, 1, 2, 3, 4, 5, 6, 7];
     idct8(scratch, &mut tmp, s_idx, d_idx, idct_row_munge);
-    let base = row * stride;
     for k in 0..8 {
         dst[base + k] = tmp[k] as u8;
     }
 }
 
 fn idct_row_add_u8(scratch: &[i32; 64], dst: &mut [u8], row: usize, stride: usize) {
+    let base = row * stride;
+    if let Some(dc) = row_dc_coeff(scratch, row) {
+        let value = idct_row_munge(dc) as u8;
+        for pixel in &mut dst[base..base + 8] {
+            *pixel = pixel.wrapping_add(value);
+        }
+        return;
+    }
     let s_idx = [
         row * 8,
         row * 8 + 1,
@@ -116,10 +128,18 @@ fn idct_row_add_u8(scratch: &[i32; 64], dst: &mut [u8], row: usize, stride: usiz
     let mut tmp = [0i32; 8];
     let d_idx = [0, 1, 2, 3, 4, 5, 6, 7];
     idct8(scratch, &mut tmp, s_idx, d_idx, idct_row_munge);
-    let base = row * stride;
     for k in 0..8 {
         dst[base + k] = dst[base + k].wrapping_add(tmp[k] as u8);
     }
+}
+
+fn row_dc_coeff(scratch: &[i32; 64], row: usize) -> Option<i32> {
+    let start = row * 8;
+    let mut rest = 0;
+    for sample in &scratch[start + 1..start + 8] {
+        rest |= *sample;
+    }
+    (rest == 0).then_some(scratch[start])
 }
 
 pub(crate) fn bink_idct_put(dst: &mut [u8], stride: usize, block: &[i32; 64]) {
