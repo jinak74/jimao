@@ -119,6 +119,7 @@ fn decode_column(
                 ),
             });
         };
+        voxels.reserve(usize::from(count));
 
         for (v, &[color_index, normal_index]) in (0..count).zip(span.as_chunks::<2>().0) {
             let vz: u8 = z.saturating_add(v);
