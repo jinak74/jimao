@@ -49,12 +49,6 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline]
-    pub(super) fn rewind(&mut self, n: usize) {
-        debug_assert!(n <= self.bit_pos);
-        self.bit_pos -= n;
-    }
-
-    #[inline]
     pub fn read_bit(&mut self) -> Result<bool, AssetError> {
         if self.bits_left() < 1 {
             return Err(AssetError::BinkError {
@@ -76,21 +70,9 @@ impl<'a> BitReader<'a> {
             });
         }
 
-        let mut result: u64 = 0;
-        let mut shift: u32 = 0;
-        let mut remaining = n;
-        while remaining > 0 {
-            let byte_idx = self.bit_pos >> 3;
-            let bit_in_byte = (self.bit_pos & 7) as u32;
-            let take = (8 - bit_in_byte).min(remaining);
-            let byte = self.data[byte_idx] as u64;
-            let chunk = (byte >> bit_in_byte) & ((1u64 << take) - 1);
-            result |= chunk << shift;
-            shift += take;
-            self.bit_pos += take as usize;
-            remaining -= take;
-        }
-        Ok(result as u32)
+        let value = gather_bits(self.data, self.bit_pos, n);
+        self.bit_pos += n as usize;
+        Ok(value)
     }
 
     #[inline]
@@ -152,7 +134,7 @@ impl VlcTable {
     #[inline]
     pub fn decode_vlc(&self, reader: &mut BitReader<'_>) -> Result<u32, AssetError> {
 
-        let peek = peek_bits(reader, self.bits)?;
+        let peek = peek_bits(reader, self.bits);
         let entry = self.entries[peek as usize];
         let len = entry >> 16;
         let sym = entry & 0xFFFF;
@@ -162,22 +144,30 @@ impl VlcTable {
 }
 
 #[inline]
-fn peek_bits(r: &mut BitReader<'_>, n: u32) -> Result<u32, AssetError> {
-    let have = r.bits_left();
-    if have >= n as isize {
-        let saved = r.pos();
-        let v = r.read_bits(n)?;
-        r.rewind(r.pos() - saved);
-        Ok(v)
-    } else if have <= 0 {
-        Ok(0)
-    } else {
-        let saved = r.pos();
-        let real = have as u32;
-        let v = r.read_bits(real)?;
-        r.rewind(r.pos() - saved);
-        Ok(v)
+fn gather_bits(data: &[u8], mut bit_pos: usize, mut remaining: u32) -> u32 {
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    while remaining > 0 {
+        let byte_idx = bit_pos >> 3;
+        let bit_in_byte = (bit_pos & 7) as u32;
+        let take = (8 - bit_in_byte).min(remaining);
+        let byte = data[byte_idx] as u64;
+        let chunk = (byte >> bit_in_byte) & ((1u64 << take) - 1);
+        result |= chunk << shift;
+        shift += take;
+        bit_pos += take as usize;
+        remaining -= take;
     }
+    result as u32
+}
+
+fn peek_bits(r: &BitReader<'_>, n: u32) -> u32 {
+    let have = r.bits_left();
+    if have <= 0 {
+        return 0;
+    }
+    let take = if have >= n as isize { n } else { have as u32 };
+    gather_bits(r.data, r.bit_pos, take)
 }
 
 #[cfg(all(test, tests_assets))]
