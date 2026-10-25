@@ -70,10 +70,11 @@ impl Blowfish {
     }
 
     fn round(&self, x: u32) -> u32 {
-        let [a, b, c, d] = x.to_be_bytes();
-        (self.s[0][usize::from(a)].wrapping_add(self.s[1][usize::from(b)])
-            ^ self.s[2][usize::from(c)])
-        .wrapping_add(self.s[3][usize::from(d)])
+        let a = (x >> 24) as usize;
+        let b = ((x >> 16) & 0xff) as usize;
+        let c = ((x >> 8) & 0xff) as usize;
+        let d = (x & 0xff) as usize;
+        (self.s[0][a].wrapping_add(self.s[1][b]) ^ self.s[2][c]).wrapping_add(self.s[3][d])
     }
 }
 
