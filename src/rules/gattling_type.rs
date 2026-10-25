@@ -9,6 +9,42 @@ const RATE_UP: usize = 13;
 const RATE_DOWN: usize = 14;
 const BLOCK_LEN: usize = 15;
 
+const STAGE_KEYS: [&str; BLOCK_LEN] = [
+    "",
+    "Stage1",
+    "Stage2",
+    "Stage3",
+    "Stage4",
+    "Stage5",
+    "Stage6",
+    "Stage7",
+    "Stage8",
+    "Stage9",
+    "Stage10",
+    "Stage11",
+    "Stage12",
+    "Stage13",
+    "Stage14",
+];
+
+const ELITE_STAGE_KEYS: [&str; BLOCK_LEN] = [
+    "",
+    "EliteStage1",
+    "EliteStage2",
+    "EliteStage3",
+    "EliteStage4",
+    "EliteStage5",
+    "EliteStage6",
+    "EliteStage7",
+    "EliteStage8",
+    "EliteStage9",
+    "EliteStage10",
+    "EliteStage11",
+    "EliteStage12",
+    "EliteStage13",
+    "EliteStage14",
+];
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -34,10 +70,10 @@ impl GattlingStages {
             for index in 1..=last {
                 let slot = index as usize;
                 if let Some(cell) = block.get_mut(slot) {
-                    *cell = section.read_int(&format!("Stage{index}"), *cell);
+                    *cell = section.read_int(STAGE_KEYS[slot], *cell);
                 }
                 if let Some(cell) = block.get_mut(ELITE_BASE + slot) {
-                    *cell = section.read_int(&format!("EliteStage{index}"), *cell);
+                    *cell = section.read_int(ELITE_STAGE_KEYS[slot], *cell);
                 }
             }
         }
