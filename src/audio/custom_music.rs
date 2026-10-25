@@ -79,10 +79,10 @@ impl CustomMusicLibrary {
 pub(crate) fn load(dir: &Path) -> Option<Arc<CustomMusicLibrary>> {
     let config = crate::util::file_system::read_to_string(dir.join("music.ini")).ok()?;
     let ini = IniFile::from_str(&config);
-    if !read_switch(&ini, "enable", false) {
+    let (enable, exclusive) = read_music_switches(&ini);
+    if !enable {
         return None;
     }
-    let exclusive = read_switch(&ini, "ExclusiveMode", false);
 
     let mut found: Vec<(String, SharedBytes, bool)> = Vec::new();
     let listing = crate::util::file_system::read_dir(dir).ok()?;
@@ -112,7 +112,7 @@ pub(crate) fn load(dir: &Path) -> Option<Arc<CustomMusicLibrary>> {
             bytes,
             opus,
             entry: ThemeEntry {
-                key: stem.clone(),
+                key: stem,
                 sound: format!("{CUSTOM_STEM_PREFIX}{index}"),
                 name_key: String::new(),
                 duration_seconds: 0,
@@ -127,6 +127,27 @@ pub(crate) fn load(dir: &Path) -> Option<Arc<CustomMusicLibrary>> {
     Some(Arc::new(CustomMusicLibrary { exclusive, tracks }))
 }
 
+fn read_music_switches(ini: &IniFile) -> (bool, bool) {
+    let mut enable = None;
+    let mut exclusive = None;
+    for name in ini.section_names() {
+        let Some(section) = ini.section(name) else {
+            continue;
+        };
+        if enable.is_none() {
+            enable = section.read_bool_value("enable");
+        }
+        if exclusive.is_none() {
+            exclusive = section.read_bool_value("ExclusiveMode");
+        }
+        if enable.is_some() && exclusive.is_some() {
+            break;
+        }
+    }
+    (enable.unwrap_or(false), exclusive.unwrap_or(false))
+}
+
+#[cfg(test)]
 fn read_switch(ini: &IniFile, key: &str, default: bool) -> bool {
     for name in ini.section_names() {
         if let Some(value) = ini
