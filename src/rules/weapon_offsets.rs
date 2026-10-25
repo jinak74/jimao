@@ -1,5 +1,47 @@
 use super::{flh::Flh, ini_parser::IniSection, object_type::WEAPON_SLOT_COUNT};
 
+const ALTERNATE_FLH: [&str; 5] = [
+    "AlternateFLH0",
+    "AlternateFLH1",
+    "AlternateFLH2",
+    "AlternateFLH3",
+    "AlternateFLH4",
+];
+
+fn with_weapon_key<R>(prefix: &str, number: usize, suffix: &str, f: impl FnOnce(&str) -> R) -> R {
+    let mut digits = [0u8; 20];
+    let rendered = render_usize(number, &mut digits);
+    let prefix_bytes = prefix.as_bytes();
+    let suffix_bytes = suffix.as_bytes();
+    let mut buf = [0u8; 64];
+    let len = prefix_bytes.len() + rendered.len() + suffix_bytes.len();
+    if len > buf.len() {
+        return f(&format!("{prefix}{number}{suffix}"));
+    }
+    buf[..prefix_bytes.len()].copy_from_slice(prefix_bytes);
+    let mid = prefix_bytes.len();
+    buf[mid..mid + rendered.len()].copy_from_slice(rendered);
+    let tail = mid + rendered.len();
+    buf[tail..len].copy_from_slice(suffix_bytes);
+    match std::str::from_utf8(&buf[..len]) {
+        Ok(key) => f(key),
+        Err(_) => f(&format!("{prefix}{number}{suffix}")),
+    }
+}
+
+fn render_usize(mut value: usize, buf: &mut [u8; 20]) -> &[u8] {
+    let mut end = buf.len();
+    loop {
+        end -= 1;
+        buf[end] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    &buf[end..]
+}
+
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -87,7 +129,7 @@ impl WeaponOffsets {
         }
 
         for (port, offset) in self.alternate.iter_mut().enumerate() {
-            *offset = art.read_coord3(&format!("AlternateFLH{port}"), self.base[0].flh);
+            *offset = art.read_coord3(ALTERNATE_FLH[port], self.base[0].flh);
         }
     }
 
@@ -113,24 +155,23 @@ impl WeaponOffsets {
                 art.read_coord3(key, current)
             }
         };
-        base.flh = read_coord3(&format!("Weapon{}FLH", slot + 1), base.flh);
-        base.barrel_length = read_int(
-            &format!("Weapon{}BarrelLength", slot + 1),
-            base.barrel_length,
-        );
-        base.barrel_thickness = read_int(
-            &format!("Weapon{}BarrelThickness", slot + 1),
-            base.barrel_thickness,
-        );
-        elite.flh = read_coord3(&format!("EliteWeapon{}FLH", slot + 1), base.flh);
-        elite.barrel_length = read_int(
-            &format!("EliteWeapon{}BarrelLength", slot + 1),
-            base.barrel_length,
-        );
-        elite.barrel_thickness = read_int(
-            &format!("EliteWeapon{}BarrelThickness", slot + 1),
-            base.barrel_thickness,
-        );
+        let number = slot + 1;
+        base.flh = with_weapon_key("Weapon", number, "FLH", |key| read_coord3(key, base.flh));
+        base.barrel_length = with_weapon_key("Weapon", number, "BarrelLength", |key| {
+            read_int(key, base.barrel_length)
+        });
+        base.barrel_thickness = with_weapon_key("Weapon", number, "BarrelThickness", |key| {
+            read_int(key, base.barrel_thickness)
+        });
+        elite.flh =
+            with_weapon_key("EliteWeapon", number, "FLH", |key| read_coord3(key, base.flh));
+        elite.barrel_length = with_weapon_key("EliteWeapon", number, "BarrelLength", |key| {
+            read_int(key, base.barrel_length)
+        });
+        elite.barrel_thickness =
+            with_weapon_key("EliteWeapon", number, "BarrelThickness", |key| {
+                read_int(key, base.barrel_thickness)
+            });
     }
 
     pub(crate) fn weapon(&self, index: i32, elite: bool) -> Flh {
