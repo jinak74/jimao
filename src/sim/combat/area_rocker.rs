@@ -99,14 +99,19 @@ pub(super) fn apply(
         i32::from(input.cell.0 as i16),
         i32::from(input.cell.1 as i16),
     );
+    let Some(terrain) = resolved_terrain else {
+        let dummy = effective_shared_cell_dummy(None, shared_cell_dummy);
+        for x in center.0 - 3..=center.0 + 3 {
+            for y in center.1 - 3..=center.1 + 3 {
+                dummy.stamp_coord(x as i16 as i32, y as i16 as i32);
+            }
+        }
+        return;
+    };
+    let query = NativeCellQuery::canonical(terrain);
+    let mut blast_source = None;
     for x in center.0 - 3..=center.0 + 3 {
         for y in center.1 - 3..=center.1 + 3 {
-            let Some(terrain) = resolved_terrain else {
-                effective_shared_cell_dummy(resolved_terrain, shared_cell_dummy)
-                    .stamp_coord(x as i16 as i32, y as i16 as i32);
-                continue;
-            };
-            let query = NativeCellQuery::canonical(terrain);
             let cell = query.lookup((x as i16, y as i16));
             if cell == NativeCellIdentity::Dummy {
                 continue;
@@ -124,16 +129,21 @@ pub(super) fn apply(
                     let location = ground_pose::object_location(entity, resolved_terrain);
                     let position = [location.x, location.y, location.z];
                     let origin = if (x, y) == center && input.source_id != RAD_NO_ATTACKER {
-
-                        let source = entities
-                            .get(input.source_id)
-                            .map(|source| {
-                                let p = ground_pose::object_location(source, resolved_terrain);
-                                [p.x, p.y, p.z]
-                            })
-                            .expect(
-                                "AreaDamage source remains represented until deferred destruction",
-                            );
+                        let source = if let Some(source) = blast_source {
+                            source
+                        } else {
+                            let source = entities
+                                .get(input.source_id)
+                                .map(|source| {
+                                    let p = ground_pose::object_location(source, resolved_terrain);
+                                    [p.x, p.y, p.z]
+                                })
+                                .expect(
+                                    "AreaDamage source remains represented until deferred destruction",
+                                );
+                            blast_source = Some(source);
+                            source
+                        };
                         center_point(position, source)
                     } else {
                         if warhead.cell_spread_f64.partial_cmp(&0.0)
