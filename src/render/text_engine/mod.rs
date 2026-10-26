@@ -557,12 +557,39 @@ fn split_subpixel(x: f32) -> (f32, u8) {
 }
 
 fn intern_coords(table: &mut Vec<Vec<i16>>, coords: impl Iterator<Item = i16>) -> u16 {
-    let coords: Vec<i16> = coords.collect();
-    if let Some(index) = table.iter().position(|known| *known == coords) {
+    // Variation axes are almost always empty or a handful of values. Keep that
+    // sequence on the stack so a repeated run does not allocate just to find
+    // the coordinate row it already stored.
+    let mut stack = [0i16; 8];
+    let mut len = 0usize;
+    let mut spilled = Vec::new();
+    for coord in coords {
+        if spilled.is_empty() && len < stack.len() {
+            stack[len] = coord;
+            len += 1;
+        } else {
+            if spilled.is_empty() {
+                spilled.extend_from_slice(&stack[..len]);
+            }
+            spilled.push(coord);
+        }
+    }
+    let view = if spilled.is_empty() {
+        &stack[..len]
+    } else {
+        spilled.as_slice()
+    };
+    if let Some(index) = table.iter().position(|known| known.as_slice() == view) {
         return index as u16;
     }
-    table.push(coords);
-    (table.len() - 1) as u16
+    let stored = if spilled.is_empty() {
+        stack[..len].to_vec()
+    } else {
+        spilled
+    };
+    let index = table.len() as u16;
+    table.push(stored);
+    index
 }
 
 fn paragraphs(text: &str) -> Vec<(usize, usize)> {
