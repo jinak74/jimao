@@ -670,11 +670,17 @@ impl OverlayGrid {
         registry: &OverlayTypeRegistry,
         buildings: &[MapWallOwnerCandidate],
     ) {
+        let owners: Vec<&MapWallOwnerCandidate> = buildings
+            .iter()
+            .filter(|building| {
+                building.object_alive && building.cell_marked && building.house_wall_owner
+            })
+            .collect();
+        let width = usize::from(self.width);
         for ry in 0..self.height {
+            let row = usize::from(ry) * width;
             for rx in 0..self.width {
-                let Some(idx) = index_of(self.width, self.height, rx, ry) else {
-                    continue;
-                };
+                let idx = row + usize::from(rx);
                 let is_wall = self.cells[idx]
                     .overlay_id
                     .and_then(|id| registry.flags(id))
@@ -693,11 +699,7 @@ impl OverlayGrid {
                 };
                 let mut best_distance = i32::MAX;
                 let mut best_owner = None;
-                for building in buildings {
-                    if !building.object_alive || !building.cell_marked || !building.house_wall_owner
-                    {
-                        continue;
-                    }
+                for building in &owners {
                     let distance = object_distance(
                         [building.world_x, building.world_y, building.world_z],
                         [wall.x, wall.y, wall.z],
