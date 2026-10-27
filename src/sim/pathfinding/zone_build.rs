@@ -296,11 +296,13 @@ pub(crate) fn movement_class_for_cell(
 }
 
 fn retained_levels_from_path(path_grid: &PathGrid, width: u16, height: u16) -> Vec<u8> {
-    (0..height)
-        .flat_map(|y| {
-            (0..width).map(move |x| path_grid.cell(x, y).map_or(0, |cell| cell.ground_level))
-        })
-        .collect()
+    let mut levels = Vec::with_capacity(usize::from(width) * usize::from(height));
+    for y in 0..height {
+        for x in 0..width {
+            levels.push(path_grid.cell(x, y).map_or(0, |cell| cell.ground_level));
+        }
+    }
+    levels
 }
 
 fn rebuild_node_indices(
