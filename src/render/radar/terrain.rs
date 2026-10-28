@@ -180,8 +180,7 @@ impl NativeRadarTerrainSurface {
         &mut self,
         changes: impl IntoIterator<Item = NativeRadarCellUpdate>,
     ) -> bool {
-        let changes: Vec<_> = changes.into_iter().collect();
-        let mut changed_cells = Vec::with_capacity(changes.len());
+        let mut changed_cells = Vec::new();
         for update in changes {
             let (rx, ry) = update.base.cell;
             let mut changed = false;
