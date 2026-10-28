@@ -461,17 +461,22 @@ fn order_cells_by_painter_depth(cells: &mut Vec<TerrainCell>) {
         *slot = sum;
         sum += count;
     }
-    let mut at = vec![0usize; len];
+    // dest_of[source] is the slot that source occupies after the stable count.
+    // Following that permutation in place keeps the same order without a second
+    // copy of every terrain cell.
+    let mut dest_of = vec![0usize; len];
     for (index, &depth) in keys.iter().enumerate() {
         let slot = &mut cursor[(depth - min_key) as usize];
-        at[*slot] = index;
+        dest_of[index] = *slot;
         *slot += 1;
     }
-    let mut source: Vec<Option<TerrainCell>> = std::mem::take(cells).into_iter().map(Some).collect();
-    *cells = at
-        .into_iter()
-        .map(|index| source[index].take().expect("each cell is placed once"))
-        .collect();
+    for i in 0..len {
+        while dest_of[i] != i {
+            let j = dest_of[i];
+            cells.swap(i, j);
+            dest_of.swap(i, j);
+        }
+    }
 }
 
 pub fn build_terrain_grid_from_resolved(
