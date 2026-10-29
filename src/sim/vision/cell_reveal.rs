@@ -798,6 +798,23 @@ impl FogState {
     }
 }
 
+fn with_shroud_pending(body: impl FnOnce(&mut Vec<(u16, u16)>)) {
+    thread_local! {
+        static PENDING: std::cell::RefCell<Vec<(u16, u16)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    PENDING.with(|slot| match slot.try_borrow_mut() {
+        Ok(mut pending) => {
+            pending.clear();
+            body(&mut pending);
+        }
+        Err(_) => {
+            let mut pending = Vec::new();
+            body(&mut pending);
+        }
+    });
+}
+
 impl FogState {
 
     pub(crate) fn grow_shroud(
@@ -813,7 +830,9 @@ impl FogState {
         // Pass 2 consumes every diamond cell that is pending after the frontier
         // mark, including bits set before this call. Many coordinates share one
         // dummy record, and only the first of those aliases can take the bit.
-        let mut pending_cells = Vec::new();
+        // The pending list is reused across growth ticks; a nested call keeps
+        // its own buffer so the outer scan is not cleared under it.
+        with_shroud_pending(|pending_cells| {
         let mut dummy_queued = false;
         for y in 0..side {
             for x in 0..side {
@@ -854,7 +873,7 @@ impl FogState {
                 }
             }
         }
-        for cell in pending_cells {
+        for cell in pending_cells.iter().copied() {
             let key = vis.visibility_cell(cell, native_cells);
             let before = vis.edge_inputs(key);
             let (state, ground, _) = vis.map_cell_parts_mut(key);
@@ -887,6 +906,7 @@ impl FogState {
                 }
             }
         }
+        });
     }
 
     pub(crate) fn clear_pending_fog(
