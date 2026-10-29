@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 
 use super::{
     AIR_OVERKILL_HARD_CAP_PCT, AIR_OVERKILL_SOFT_CAP_PCT, Cell, GROUND_HOLD_RADIUS_CELLS,
@@ -523,7 +523,7 @@ pub(super) fn find_guard_enemy(
     let mut best: Option<CandidateRank> = None;
     let occupancy = ctx.sim.occupancy();
     let radius = search.radius_cells;
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
 
     for dy in -radius..=radius {
         for dx in -radius..=radius {
