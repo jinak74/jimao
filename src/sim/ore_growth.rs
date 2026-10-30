@@ -965,6 +965,56 @@ fn growth_queue_priority_delay(raw: u32) -> i32 {
         .wrapping_rem(GROWTH_QUEUE_PRIORITY_WINDOW as i32)
 }
 
+const DUE_TYPE_STACK: usize = 8;
+
+struct DueTypeIds {
+    stack: [TiberiumTypeId; DUE_TYPE_STACK],
+    len: usize,
+    spilled: Vec<TiberiumTypeId>,
+}
+
+impl DueTypeIds {
+    fn collect(
+        classes: &[NativeTiberiumClassState],
+        frame: i32,
+        due: impl Fn(&NativeTiberiumClassState, i32) -> bool,
+    ) -> Self {
+        let mut ids = Self {
+            stack: [TiberiumTypeId(0); DUE_TYPE_STACK],
+            len: 0,
+            spilled: Vec::new(),
+        };
+        for (idx, class) in classes.iter().enumerate() {
+            if due(class, frame)
+                && let Ok(id) = u8::try_from(idx)
+            {
+                ids.push(TiberiumTypeId(id));
+            }
+        }
+        ids
+    }
+
+    fn push(&mut self, id: TiberiumTypeId) {
+        if self.spilled.is_empty() && self.len < DUE_TYPE_STACK {
+            self.stack[self.len] = id;
+            self.len += 1;
+        } else {
+            if self.spilled.is_empty() {
+                self.spilled.extend_from_slice(&self.stack[..self.len]);
+            }
+            self.spilled.push(id);
+        }
+    }
+
+    fn as_slice(&self) -> &[TiberiumTypeId] {
+        if self.spilled.is_empty() {
+            &self.stack[..self.len]
+        } else {
+            &self.spilled
+        }
+    }
+}
+
 impl Simulation {
     pub(crate) fn tick_native_growth_driver(
         &mut self,
@@ -979,22 +1029,13 @@ impl Simulation {
         if !growth_enabled {
             return Ok(NativeGrowthProcessStats::default());
         }
-        let due_ids: Vec<TiberiumTypeId> = self
-            .ore_growth_state
-            .native_tiberium
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, class)| {
-                class
-                    .growth_timer
-                    .expired(current_frame as i32)
-                    .then(|| u8::try_from(idx).ok().map(TiberiumTypeId))
-                    .flatten()
-            })
-            .collect();
+        let due_ids = DueTypeIds::collect(
+            &self.ore_growth_state.native_tiberium.classes,
+            current_frame as i32,
+            |class, frame| class.growth_timer.expired(frame),
+        );
         let mut stats = NativeGrowthProcessStats::default();
-        for type_id in due_ids {
+        for &type_id in due_ids.as_slice() {
             stats.add(self.process_native_growth_for_type_with_placement(
                 type_id,
                 rules,
@@ -1202,22 +1243,13 @@ impl Simulation {
         if !growth_enabled {
             return Ok(NativeSpreadProcessStats::default());
         }
-        let due_ids: Vec<TiberiumTypeId> = self
-            .ore_growth_state
-            .native_tiberium
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, class)| {
-                class
-                    .spread_timer
-                    .expired(current_frame as i32)
-                    .then(|| u8::try_from(idx).ok().map(TiberiumTypeId))
-                    .flatten()
-            })
-            .collect();
+        let due_ids = DueTypeIds::collect(
+            &self.ore_growth_state.native_tiberium.classes,
+            current_frame as i32,
+            |class, frame| class.spread_timer.expired(frame),
+        );
         let mut stats = NativeSpreadProcessStats::default();
-        for type_id in due_ids {
+        for &type_id in due_ids.as_slice() {
             stats.add(self.process_native_spread_for_type_with_placement(
                 type_id,
                 rules,
