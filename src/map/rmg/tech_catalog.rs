@@ -246,9 +246,10 @@ fn split_by_water<'a>(
     ids: impl Iterator<Item = &'a String>,
     keep: impl Fn(&crate::rules::object_type::ObjectType) -> bool,
 ) -> (Vec<String>, Vec<String>) {
-    let ids: Vec<_> = ids.collect();
-    let mut land = Vec::with_capacity(ids.len());
-    let mut water = Vec::with_capacity(ids.len());
+    let (lower, upper) = ids.size_hint();
+    let cap = upper.unwrap_or(lower);
+    let mut land = Vec::with_capacity(cap);
+    let mut water = Vec::with_capacity(cap);
     for id in ids {
         let Some(object) = rules.object(id) else {
             continue;
