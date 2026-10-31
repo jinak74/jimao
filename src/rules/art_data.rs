@@ -647,18 +647,19 @@ pub enum AnimLayer {
 
 impl AnimLayer {
     fn from_ini(section: &IniSection) -> Self {
-
-        match section
-            .read_string("Layer", "Air", 0x80)
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "underground" => Self::Other(0),
-            "surface" => Self::Other(1),
-            "ground" => Self::Ground,
-            "air" => Self::Other(3),
-            "top" => Self::Top,
-            _ => Self::Other(-1),
+        let layer = section.read_string("Layer", "Air", 0x80);
+        if layer.eq_ignore_ascii_case("underground") {
+            Self::Other(0)
+        } else if layer.eq_ignore_ascii_case("surface") {
+            Self::Other(1)
+        } else if layer.eq_ignore_ascii_case("ground") {
+            Self::Ground
+        } else if layer.eq_ignore_ascii_case("air") {
+            Self::Other(3)
+        } else if layer.eq_ignore_ascii_case("top") {
+            Self::Top
+        } else {
+            Self::Other(-1)
         }
     }
 }
