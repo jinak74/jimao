@@ -110,6 +110,39 @@ impl RadarAnimation {
     }
 }
 
+fn radar_paint_buffer_sizes(paints: &[RadarPaint], online: bool) -> (usize, usize) {
+    let mut quads = 0usize;
+    let mut steps = 0usize;
+    for paint in paints {
+        match paint {
+            RadarPaint::Clear | RadarPaint::Show => steps += 1,
+            RadarPaint::Frame(_) | RadarPaint::Movie { .. } => {
+                steps += 1;
+                quads += 1;
+            }
+            RadarPaint::Online {
+                map_quads,
+                solid_quads,
+                ..
+            } => {
+                steps += 1;
+                quads += 1;
+                if online {
+                    if !map_quads.is_empty() {
+                        steps += 1;
+                        quads += map_quads.len();
+                    }
+                    if !solid_quads.is_empty() {
+                        steps += 1;
+                        quads += solid_quads.len();
+                    }
+                }
+            }
+        }
+    }
+    (quads, steps)
+}
+
 enum RadarPaint {
 
     Clear,
@@ -604,6 +637,8 @@ impl RadarAnimState {
         batch: &BatchRenderer,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        let (quad_count, step_count) =
+            radar_paint_buffer_sizes(&self.presentation.paints, self.online.is_some());
         let paints = std::mem::take(&mut self.presentation.paints);
         if paints.is_empty() {
             return;
@@ -611,8 +646,8 @@ impl RadarAnimState {
         self.picture_generation += 1;
 
         let size = [self.width as f32, self.height as f32];
-        let mut quads = Vec::new();
-        let mut steps = Vec::new();
+        let mut quads = Vec::with_capacity(quad_count);
+        let mut steps = Vec::with_capacity(step_count);
         let mut origins = vec![[0.0; 2]];
         let mut draw = |steps: &mut Vec<ReplayStep>,
                         texture: &BatchTexture,
