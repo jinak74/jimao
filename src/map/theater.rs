@@ -350,9 +350,40 @@ fn checked_tileset_ordinal(ordinal: u32) -> Result<u16, MapError> {
     })
 }
 
-fn read_tileset_row(ini: &IniFile, ordinal: u32) -> Result<Option<(&IniSection, i32)>, MapError> {
+fn tileset_section_key(ordinal: u32, buf: &mut [u8; 24]) -> &str {
+    const PREFIX: &[u8] = b"TileSet";
+    buf[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0u8; 10];
+    let mut value = ordinal;
+    let mut count = 0usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let width = count.max(4);
+    let mut len = PREFIX.len();
+    for _ in count..width {
+        buf[len] = b'0';
+        len += 1;
+    }
+    for index in (0..count).rev() {
+        buf[len] = digits[index];
+        len += 1;
+    }
+    match std::str::from_utf8(&buf[..len]) {
+        Ok(name) => name,
+        Err(_) => "TileSet0000",
+    }
+}
 
-    let Some(section) = ini.section(&format!("TileSet{ordinal:04}")) else {
+fn read_tileset_row(ini: &IniFile, ordinal: u32) -> Result<Option<(&IniSection, i32)>, MapError> {
+    let mut key = [0u8; 24];
+    let key = tileset_section_key(ordinal, &mut key);
+    let Some(section) = ini.section(key) else {
         return Ok(None);
     };
     let tiles_in_set = section.read_int("TilesInSet", -1);
