@@ -736,11 +736,13 @@ pub(crate) fn section_voxels(limb: &super::VxlLimb) -> Option<SectionVoxels> {
     let spans = limb.native_spans.as_ref()?;
     let body = &spans.body[..];
     let [nx, ny, nz] = [limb.size_x, limb.size_y, limb.size_z].map(usize::from);
-    let mut voxels = Vec::new();
-    let mut skips = Vec::new();
+    let column_cap = nz.max(1);
+    let body_cap = body.len() / 2;
+    let mut voxels = Vec::with_capacity(body_cap);
+    let mut skips = Vec::with_capacity(body_cap);
     let mut forward = ColumnRuns {
-        voxels: Vec::new(),
-        runs: Vec::new(),
+        voxels: Vec::with_capacity(column_cap),
+        runs: Vec::with_capacity(column_cap),
     };
     for column in 0..nx * ny {
         let start = column_offset(body, spans.start_offset, column)?;
