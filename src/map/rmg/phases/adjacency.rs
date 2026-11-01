@@ -121,7 +121,11 @@ impl RegionCensus {
         }
         let mut neighbours = Vec::with_capacity(n);
         for region in 0..n {
-            let mut row = Vec::new();
+            let mut bits = 0usize;
+            for word_index in 0..words {
+                bits += adjacent[region * words + word_index].count_ones() as usize;
+            }
+            let mut row = Vec::with_capacity(bits);
             for word_index in 0..words {
                 let mut word = adjacent[region * words + word_index];
                 while word != 0 {
