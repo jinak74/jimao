@@ -623,6 +623,20 @@ pub struct MoverSearchFacts<'a> {
     pub foot_entry: &'a dyn SearchFootEntry,
 }
 
+fn closed_path_descriptor(
+    ground: &ClosedLayer,
+    bridge: &ClosedLayer,
+    index: usize,
+    on_bridge: bool,
+) -> PathDescriptor {
+    if on_bridge {
+        bridge.get(index)
+    } else {
+        ground.get(index)
+    }
+    .expect("path reconstruction reached a cell this search never closed")
+}
+
 fn reconstruct_path_dual(
     ground: &ClosedLayer,
     bridge: &ClosedLayer,
@@ -632,10 +646,31 @@ fn reconstruct_path_dual(
     goal_on_bridge: bool,
     width: usize,
 ) -> Vec<LayeredPathStep> {
-    let mut path = Vec::new();
+    let mut steps = 0usize;
     let mut current_idx = goal_idx;
     let mut current_bridge = goal_on_bridge;
+    loop {
+        steps += 1;
+        if current_idx == start_idx && current_bridge == start_on_bridge {
+            break;
+        }
+        let descriptor = closed_path_descriptor(ground, bridge, current_idx, current_bridge);
+        let encoded = descriptor.parent;
+        debug_assert_ne!(
+            encoded,
+            u32::MAX,
+            "reconstruct_path_dual: hit unvisited cell at idx={} bridge={}",
+            current_idx,
+            current_bridge
+        );
+        let (parent_idx, parent_bridge) = decode_from(encoded);
+        current_idx = parent_idx;
+        current_bridge = parent_bridge;
+    }
 
+    let mut path = Vec::with_capacity(steps);
+    current_idx = goal_idx;
+    current_bridge = goal_on_bridge;
     loop {
         let x = (current_idx % width) as u16;
         let y = (current_idx / width) as u16;
@@ -644,12 +679,7 @@ fn reconstruct_path_dual(
         } else {
             MovementLayer::Ground
         };
-        let descriptor = if current_bridge {
-            bridge.get(current_idx)
-        } else {
-            ground.get(current_idx)
-        }
-        .expect("path reconstruction reached a cell this search never closed");
+        let descriptor = closed_path_descriptor(ground, bridge, current_idx, current_bridge);
         path.push(LayeredPathStep {
             rx: x,
             ry: y,
