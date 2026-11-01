@@ -102,19 +102,28 @@ pub(crate) fn match_object_types<'a>(
     types
 }
 
+fn push_anim_name(owned: &mut Vec<String>, name: &str) {
+    if !name.is_empty() {
+        owned.push(name.to_ascii_uppercase());
+    }
+}
+
 pub(crate) fn object_anim_names(rules: &RuleSet, object: &ObjectType) -> Vec<String> {
-    let mut names: Vec<&str> = Vec::new();
-    names.extend(
-        object
-            .explosion_anims
-            .iter()
-            .chain(&object.destroy_anims)
-            .chain(&object.debris_anims)
-            .chain(&object.deploying_anim)
-            .chain(&object.dead_bodies)
-            .map(String::as_str),
-    );
-    names.extend(object.aircraft_trailer().animation());
+    let mut owned = Vec::new();
+    for name in object
+        .explosion_anims
+        .iter()
+        .chain(&object.destroy_anims)
+        .chain(&object.debris_anims)
+        .chain(&object.deploying_anim)
+        .chain(&object.dead_bodies)
+        .map(String::as_str)
+    {
+        push_anim_name(&mut owned, name);
+    }
+    if let Some(name) = object.aircraft_trailer().animation() {
+        push_anim_name(&mut owned, name);
+    }
     let weapons = object
         .weapon_list
         .iter()
@@ -124,25 +133,27 @@ pub(crate) fn object_anim_names(rules: &RuleSet, object: &ObjectType) -> Vec<Str
         .chain(&object.elite_occupy_weapon)
         .filter_map(|id| rules.weapon(id));
     for weapon in weapons {
-        names.extend(
-            weapon
-                .anim
-                .iter()
-                .chain(&weapon.occupant_anim)
-                .chain(&weapon.assault_anim)
-                .map(String::as_str),
-        );
+        for name in weapon
+            .anim
+            .iter()
+            .chain(&weapon.occupant_anim)
+            .chain(&weapon.assault_anim)
+            .map(String::as_str)
+        {
+            push_anim_name(&mut owned, name);
+        }
         if let Some(warhead) = rules.weapon_warhead(weapon) {
-            names.extend(warhead.anim_list.iter().map(String::as_str));
+            for name in warhead.anim_list.iter().map(String::as_str) {
+                push_anim_name(&mut owned, name);
+            }
         }
         if let Some(trailer) = rules
             .weapon_projectile(weapon)
             .and_then(|projectile| projectile.trailer.as_deref())
         {
-            names.push(trailer);
+            push_anim_name(&mut owned, trailer);
         }
     }
-    let mut owned: Vec<String> = names.into_iter().map(str::to_ascii_uppercase).collect();
     let art = rules
         .art()
         .resolve_metadata_entry(&object.id, &object.image);
@@ -152,15 +163,14 @@ pub(crate) fn object_anim_names(rules: &RuleSet, object: &ObjectType) -> Vec<Str
         .flat_map(|entry| entry.building_anims.iter())
         .chain(turret.iter());
     for row in rows {
-        owned.push(row.anim_type.to_ascii_uppercase());
+        push_anim_name(&mut owned, &row.anim_type);
         for variant in [&row.damaged_variant, &row.garrisoned_variant]
             .into_iter()
             .flatten()
         {
-            owned.push(variant.anim_type.to_ascii_uppercase());
+            push_anim_name(&mut owned, &variant.anim_type);
         }
     }
-    owned.retain(|name| !name.is_empty());
     owned.sort_unstable();
     owned.dedup();
     owned
