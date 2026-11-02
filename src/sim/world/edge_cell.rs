@@ -90,7 +90,7 @@ pub fn find_paradrop_edge_cell(
             Some(pack_cell(fallback))
         }
         Edge::South => {
-            let mut candidates = Vec::with_capacity(10);
+            let mut candidates = Vec::with_capacity(usize::try_from(width).unwrap_or(0));
             for local_u in 0..width {
                 for offset in 0..15 {
                     let local_v = twice_height.wrapping_add(offset);
