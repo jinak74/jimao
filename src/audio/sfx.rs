@@ -2546,15 +2546,17 @@ fn decode_archive_clip(filename: &str, assets: &AssetManager) -> Option<DecodedA
 
 pub(crate) fn upmix_i16_to_f32_stereo(out: &mut Vec<f32>, samples: &[i16], channels: u16) {
     if channels >= 2 {
-
-        out.extend(samples.iter().map(|&s| s as f32 / 32768.0));
+        out.reserve(samples.len());
+        for &sample in samples {
+            out.push(sample as f32 / 32768.0);
+        }
     } else {
-
         out.reserve(samples.len() * 2);
-        out.extend(samples.iter().flat_map(|&s| {
-            let f = s as f32 / 32768.0;
-            [f, f]
-        }));
+        for &sample in samples {
+            let sample = sample as f32 / 32768.0;
+            out.push(sample);
+            out.push(sample);
+        }
     }
 }
 
@@ -2570,6 +2572,17 @@ pub(crate) fn decode_wav(data: &[u8], filename: &str) -> Option<DecodedAudio> {
         return None;
     };
     let mut pcm = Vec::new();
+    let sample_cap = if wav.format_tag == 0x11 {
+        wav.data
+            .len()
+            .saturating_mul(2)
+            .saturating_add(usize::from(wav.channels.max(1)))
+    } else if wav.bits_per_sample == 8 {
+        wav.data.len()
+    } else {
+        wav.data.len() / 2
+    };
+    pcm.reserve(sample_cap);
     while cursor.decode_next(wav.data, &mut pcm) {}
     if pcm.is_empty() {
         return None;
