@@ -24,7 +24,6 @@ const FALLBACK_BOUNDS: (u16, u16) = (
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadSite {
-
     center: (u16, u16),
 
     spread: i32,
@@ -236,7 +235,6 @@ type RadCells = BTreeMap<(u16, u16), CellRadiation>;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RadiationState {
-
     cells: RadCells,
 
     sites: BTreeMap<(u16, u16), RadSite>,
@@ -281,7 +279,6 @@ fn falloff_at(
     let dist = cell_distance_leptons(terrain, site.center, cell);
     let radius = site.radius_leptons;
     if dist <= radius {
-
         X87::mul(
             X87::div(
                 X87::load_i32(radius.wrapping_sub(dist)),
@@ -301,21 +298,23 @@ fn for_each_square_cell(
     mut f: impl FnMut((u16, u16)),
 ) {
     let (cx, cy) = (center.0 as i32, center.1 as i32);
-    for y in (cy - spread)..=(cy + spread) {
-        if y < 0 || y >= bounds.1 as i32 {
-            continue;
-        }
-        for x in (cx - spread)..=(cx + spread) {
-            if x < 0 || x >= bounds.0 as i32 {
-                continue;
-            }
+    let (x0, x1) = (cx - spread, cx + spread);
+    let (y0, y1) = (cy - spread, cy + spread);
+    let x_lo = x0.max(0);
+    let y_lo = y0.max(0);
+    let x_hi = x1.min(i32::from(bounds.0).saturating_sub(1));
+    let y_hi = y1.min(i32::from(bounds.1).saturating_sub(1));
+    if x_lo > x_hi || y_lo > y_hi {
+        return;
+    }
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
             f((x as u16, y as u16));
         }
     }
 }
 
 impl RadiationState {
-
     pub(crate) fn restart_timers_after_load(&mut self, frame: u32) {
         for site in self.sites.values_mut() {
             site.level_timer.start(frame as i32, 0);
@@ -517,7 +516,6 @@ impl RadiationState {
             .or_else(|| bound_radiation_type(rules, det.rad_type.as_deref()));
         let effective = effective_radiation(rules, bound.as_deref());
         let merged = self.sites.get(&center).map(|site| {
-
             let current = X87::ftol_i32_low_masked(X87::div(
                 X87::mul(X87::load_i32(site.level), X87::load_i32(site.remaining)),
                 X87::load_i32(site.duration),
@@ -526,7 +524,6 @@ impl RadiationState {
         });
         match merged {
             None => {
-
                 let level = if crate::rules::PHOBOS_ENABLED {
                     det.rad_level.min(effective.level_max)
                 } else {
@@ -718,7 +715,6 @@ fn store_cell_level(
 }
 
 fn add_cell(cells: &mut RadCells, cell: (u16, u16), site: (u16, u16), amount: f64) {
-
     let value = X87::store_f64_masked_chop(X87::add(
         X87::load_f64(NativeF64Bits::from_bits(amount.to_bits())),
         X87::load_f64(NativeF64Bits::from_bits(
@@ -729,7 +725,6 @@ fn add_cell(cells: &mut RadCells, cell: (u16, u16), site: (u16, u16), amount: f6
 }
 
 fn sub_cell(cells: &mut RadCells, cell: (u16, u16), site: (u16, u16), amount: f64) {
-
     let difference = X87::sub(
         X87::load_f64(NativeF64Bits::from_bits(
             stored_cell_level(cells, cell, site).to_bits(),
@@ -793,7 +788,6 @@ mod tests {
     }
 
     fn desolator_det(rx: u16, ry: u16) -> RadDetonation {
-
         RadDetonation {
             rx,
             ry,
