@@ -48,9 +48,7 @@ struct CsfText {
 }
 
 impl CsfFile {
-
     pub fn from_bytes(data: &[u8]) -> Result<Self, AssetError> {
-
         let (
             Some(magic),
             Some(version),
@@ -145,7 +143,6 @@ impl CsfFile {
             && let Some(md_bytes) = lookup("ra2md.csf")
             && let Ok(md_table) = Self::from_bytes(md_bytes)
         {
-
             let mut added = 0usize;
             if let (CsfEntries::Raw(base), CsfEntries::Raw(md)) =
                 (&mut table.entries, md_table.entries)
@@ -184,7 +181,6 @@ impl CsfFile {
     }
 
     fn ares_candidates(&self) -> impl Iterator<Item = (String, bool)> + use<> {
-
         let short = match self.language {
             1 => "uk",
             2 => "ge",
@@ -281,7 +277,6 @@ impl CsfFile {
     }
 
     fn lookup_text(&self, key: &str) -> Option<&CsfText> {
-
         with_ascii_uppercase(key, |key| {
             let loaded = match &self.entries {
                 CsfEntries::Raw(entries) => entries.get(key).and_then(Option::as_ref),
@@ -423,7 +418,6 @@ pub fn format_csf(fmt: &str, args: &[CsfArg]) -> String {
 }
 
 fn push_padded_int(out: &mut String, flags: &str, value: i64) {
-
     const MAX_PAD_WIDTH: usize = 64;
     let zero_pad = flags.starts_with('0');
     let width: usize = flags
@@ -470,7 +464,6 @@ fn parse_label_entry(data: &[u8], offset: usize) -> Result<(String, CsfText, usi
 }
 
 fn parse_label_header(data: &[u8], offset: usize) -> Result<(String, u32, usize), ()> {
-
     let header = || {
         let rest = data.get(offset..)?;
         if read_u32_le(rest, 0)? != LABEL_MAGIC {
@@ -511,16 +504,15 @@ fn parse_value(data: &[u8], pos: usize, stored_key: &str) -> Result<(CsfText, us
 }
 
 fn decode_csf_string(encoded: &[u8], stored_key: &str) -> CsfText {
-    let decoded_bytes: Vec<u8> = encoded.iter().map(|b| !b).collect();
-    let u16_values: Vec<u16> = decoded_bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
+    // Each stored byte is bitwise-not. Not of a little-endian pair is the not of the unit.
+    let pairs = encoded.as_chunks::<2>().0;
+    let mut units = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        units.push(!u16::from_le_bytes(*pair));
+    }
     CsfText {
-        value: String::from_utf16_lossy(&normalize_whitespace(&u16_values)),
-        raw: String::from_utf16_lossy(&u16_values),
+        value: String::from_utf16_lossy(&normalize_whitespace(&units)),
+        raw: String::from_utf16_lossy(&units),
         stored_key: stored_key.to_owned(),
     }
 }
@@ -539,7 +531,6 @@ fn normalize_whitespace(units: &[u16]) -> Vec<u16> {
                 at_line_start = false;
                 prev = c;
             }
-
         } else if c == NEWLINE || c == TAB {
             if prev == SPACE {
                 out.pop();
@@ -622,7 +613,6 @@ mod tests {
 
     #[test]
     fn a_huge_header_label_count_cannot_steer_the_map_reservation() {
-
         let mut data = Vec::with_capacity(25);
         data.extend_from_slice(&HEADER_MAGIC.to_le_bytes());
         data.extend_from_slice(&3u32.to_le_bytes());
@@ -712,7 +702,6 @@ mod tests {
 
     #[test]
     fn format_csf_consumes_specifiers_in_order_and_keeps_literals() {
-
         assert_eq!(
             format_csf(
                 "%s $%d",
@@ -739,7 +728,6 @@ mod tests {
 
     #[test]
     fn format_csf_handles_percent_width_and_size_prefixes() {
-
         assert_eq!(
             format_csf(
                 "Time: %02d:%02d:%02d",
@@ -762,7 +750,6 @@ mod tests {
 
     #[test]
     fn format_csf_leaves_unsatisfied_specifiers_visible() {
-
         assert_eq!(
             format_csf("%s $%d", &[CsfArg::Str("Grizzly")]),
             "Grizzly $%d"
@@ -842,7 +829,6 @@ mod tests {
 
     #[test]
     fn load_time_whitespace_normalization_matches_engine() {
-
         let data: Vec<u8> = build_test_csf("Tip:X", "Click to show \n advanced commands");
         let csf: CsfFile = CsfFile::from_bytes(&data).expect("should parse");
         assert_eq!(csf.get("Tip:X"), Some("Click to show\nadvanced commands"));
