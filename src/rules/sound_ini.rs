@@ -161,7 +161,6 @@ impl SoundDefaults {
 
 #[derive(Debug, Clone)]
 pub struct SoundEntry {
-
     pub id: String,
 
     pub sounds: Vec<String>,
@@ -222,7 +221,6 @@ impl PartialEq for SoundEntry {
 }
 
 impl SoundEntry {
-
     fn unread(name: &str, list_index: usize) -> Self {
         Self {
             id: name.to_string(),
@@ -265,7 +263,6 @@ pub struct SoundRegistry {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct GlobalSoundReferences {
-
     gui_build: Option<String>,
     gui_tab: Option<String>,
     bomb_ticking: Option<String>,
@@ -347,24 +344,24 @@ impl GlobalSoundReferences {
 }
 
 impl SoundRegistry {
-
     pub fn from_ini(ini: &IniFile) -> Self {
         Self::from_ini_admitting(ini, None)
     }
 
     pub fn from_ini_admitting(ini: &IniFile, index: Option<&AudioIndex>) -> Self {
-        let mut entries: HashMap<String, SoundEntry> = HashMap::new();
-        let mut native_order = Vec::new();
         let defaults = SoundDefaults::read(ini.section("Defaults"));
 
         let Some(list) = ini.section("SoundList") else {
             log::info!("SoundRegistry: no [SoundList] section, 0 sound definitions");
             return Self {
-                entries,
-                native_order,
+                entries: HashMap::new(),
+                native_order: Vec::new(),
                 defaults,
             };
         };
+        let listed = list.entry_count();
+        let mut entries: HashMap<String, SoundEntry> = HashMap::with_capacity(listed);
+        let mut native_order = Vec::with_capacity(listed);
 
         for value in list
             .keys()
@@ -704,7 +701,6 @@ pub enum EvaSide {
 const EVA_STOCK_TAGS: [&str; 3] = ["Allied", "Russian", "Yuri"];
 
 impl EvaSide {
-
     pub fn from_voice_index(voice: i32) -> Self {
         match voice {
             0 => Self::Allied,
@@ -716,7 +712,6 @@ impl EvaSide {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvaEntry {
-
     pub name: String,
 
     pub allied: Option<String>,
@@ -811,7 +806,6 @@ impl EvaEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct EvaRegistry {
-
     entries: Vec<EvaEntry>,
 
     names: HashMap<String, usize>,
@@ -820,7 +814,6 @@ pub struct EvaRegistry {
 }
 
 impl EvaRegistry {
-
     pub fn from_ini(ini: &IniFile) -> Self {
         let mut entries = Vec::new();
         let mut names = HashMap::new();
@@ -840,7 +833,6 @@ impl EvaRegistry {
             }
         }
         if let Some(list) = ini.section("DialogList") {
-
             let capacity = if ares_way { 40 } else { 200 };
             for key in list.keys() {
                 let Some(name) = list.read_name(key, capacity) else {
@@ -1253,7 +1245,6 @@ mod tests {
 
     #[test]
     fn a_list_value_is_cut_to_the_native_thirty_one_bytes() {
-
         let long = format!("{}Tail", "A".repeat(MAX_ID_BYTES));
         let cut = "A".repeat(MAX_ID_BYTES);
         let ini = IniFile::from_str(&format!(
