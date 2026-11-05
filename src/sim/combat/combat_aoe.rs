@@ -168,7 +168,6 @@ pub fn techno_triggers_cell_inset(
 
 fn cell_inset_distance_within_threshold(distance: i16, threshold: f32) -> bool {
     if threshold.is_nan() {
-
         return true;
     }
     if threshold >= 32767.0 {
@@ -195,7 +194,6 @@ pub(crate) struct AoEAirImpact {
 }
 
 impl AoEAirImpact {
-
     fn world_point(self, impact_rx: u16, impact_ry: u16) -> crate::sim::components::DriveCoord {
         crate::sim::components::DriveCoord {
             x: crate::util::lepton::absolute_lepton_axis(impact_rx, self.sub_x),
@@ -305,7 +303,6 @@ pub(crate) struct CellTargetDetach {
 
 #[derive(Debug, Default)]
 pub(crate) struct AoEDamageResult {
-
     pub object_list_layer: ListLayer,
     pub receivers: Vec<AreaDamageReceiver>,
 
@@ -344,7 +341,6 @@ fn finalize_receiver_isolation_metadata(
     mut result: AoEDamageResult,
     warhead: &WarheadType,
 ) -> AoEDamageResult {
-
     if warhead.cell_spread_f64 <= 0.5 {
         for receiver in &mut result.receivers {
             match receiver {
@@ -449,10 +445,8 @@ pub(crate) struct AoESpreadCell {
 }
 
 impl AoESpreadCell {
-
     pub fn detached_cell(&self, context: &AoELayerContext<'_>) -> Option<(u16, u16)> {
         (self.initial_overlay_present && retained_overlay(self.target, context).is_none())
-
             .then_some(self.real_coord.unwrap_or(self.requested))
     }
 }
@@ -487,7 +481,6 @@ impl AoECollector {
         scenario_no_damage: bool,
         truce_harvesters: Vec<crate::sim::intern::InternedId>,
     ) -> Option<Self> {
-
         if !area_damage_enters(base_damage, warhead, scenario_no_damage, rules.ares()) {
             return None;
         }
@@ -542,7 +535,6 @@ impl AoECollector {
             .occupancy
             .filter(|_| layer_context.terrain.is_some());
         if native_occupancy.is_some() {
-
             if let Some(air_impact) = layer_context.air_impact
                 && layer_context.terrain.as_deref().is_some_and(|terrain| {
                     impact_is_above_ground(
@@ -550,7 +542,6 @@ impl AoECollector {
                     )
                 })
             {
-
                 let center = crate::sim::cell_rect::get_cellclass_fallback(
                     layer_context.terrain.as_deref(),
                     i32::from(impact_rx as i16),
@@ -701,7 +692,6 @@ impl AoECollector {
         let mut terrain_inserted = self.selected_layer() != MovementLayer::Ground;
         if let Some(cell_occ) = occupancy.get(rx, ry) {
             for occupant in cell_occ.iter_layer(self.selected_layer()) {
-
                 if !terrain_inserted && occupant.is_building {
                     push_terrain_aoe_damage(
                         &mut self.result,
@@ -739,7 +729,6 @@ impl AoECollector {
             }
         }
         if !terrain_inserted {
-
             push_terrain_aoe_damage(
                 &mut self.result,
                 terrain_objects,
@@ -842,11 +831,9 @@ pub(super) fn limit_records_per_object(
             }
             let members = &mut order[start..end];
             if members.len() > max_affect {
-                for slot in 0..max_affect {
-                    let nearest = (slot..members.len())
-                        .min_by_key(|&at| (distance(&records[members[at]]), at))
-                        .expect("a nonempty tail");
-                    members.swap(slot, nearest);
+                if max_affect > 0 {
+                    members
+                        .select_nth_unstable_by_key(max_affect, |&at| (distance(&records[at]), at));
                 }
                 for &dropped in &members[max_affect..] {
                     keep[dropped] = false;
@@ -978,7 +965,6 @@ fn select_object_damage_layer(
         0
     };
     if let Some(deck) = crate::sim::movement::ground_pose::corrected_deck_z(terrain, cell) {
-
         let midpoint = floor + (deck - floor) / 2;
         return if impact.z_leptons > midpoint {
             ListLayer::Bridge
@@ -1054,7 +1040,6 @@ fn push_airborne_aoe_damage(
     rules: &RuleSet,
     interner: &StringInterner,
 ) {
-
     if entity_id == source_id && !source_self_admitted {
         return;
     }
@@ -1123,7 +1108,6 @@ fn push_entity_aoe_damage(
     warhead_ref: crate::sim::intern::InternedId,
     truce_harvesters: &[crate::sim::intern::InternedId],
 ) {
-
     if entity_id == source_id && !source_self_admitted {
         return;
     }
