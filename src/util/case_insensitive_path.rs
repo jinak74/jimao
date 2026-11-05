@@ -37,12 +37,38 @@ pub fn native_listing_over<P: AsRef<Path>>(directories: &[P]) -> std::io::Result
             .map(|entry| entry.path())
             .collect();
 
+        let mut named: Vec<usize> = over
+            .iter()
+            .enumerate()
+            .filter_map(|(index, path)| path.file_name().map(|_| index))
+            .collect();
+        named.sort_unstable_by(|&left, &right| {
+            cmp_listing_fold(
+                over[left]
+                    .file_name()
+                    .unwrap_or_default()
+                    .as_encoded_bytes(),
+                over[right]
+                    .file_name()
+                    .unwrap_or_default()
+                    .as_encoded_bytes(),
+            )
+        });
         entries.retain(|kept| {
-            !over.iter().any(|path| {
-                kept.file_name()
-                    .zip(path.file_name())
-                    .is_some_and(|(kept, name)| kept.eq_ignore_ascii_case(name))
-            })
+            let Some(name) = kept.file_name() else {
+                return true;
+            };
+            named
+                .binary_search_by(|&index| {
+                    cmp_listing_fold(
+                        over[index]
+                            .file_name()
+                            .unwrap_or_default()
+                            .as_encoded_bytes(),
+                        name.as_encoded_bytes(),
+                    )
+                })
+                .is_err()
         });
         entries.extend(over);
     }
@@ -58,6 +84,19 @@ pub fn native_listing_over<P: AsRef<Path>>(directories: &[P]) -> std::io::Result
     Ok(entries)
 }
 
+fn cmp_listing_fold(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    let shared = left.len().min(right.len());
+    for index in 0..shared {
+        let order = left[index]
+            .to_ascii_uppercase()
+            .cmp(&right[index].to_ascii_uppercase());
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
 fn cmp_listing_name(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
     let shared = left.len().min(right.len());
     for index in 0..shared {
@@ -68,9 +107,7 @@ fn cmp_listing_name(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
             return order;
         }
     }
-    left.len()
-        .cmp(&right.len())
-        .then_with(|| left.cmp(right))
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
 #[cfg(all(test, tests_util))]
@@ -92,8 +129,7 @@ mod tests {
 
     #[test]
     fn several_spellings_resolve_to_the_first_in_byte_order() {
-        let dir =
-            std::env::temp_dir().join(format!("jimao-case-spellings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jimao-case-spellings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["ra2.ico", "Ra2.Ico", "RA2.ICO"] {
             std::fs::write(dir.join(name), b"icon").unwrap();
