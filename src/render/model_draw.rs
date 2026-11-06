@@ -49,7 +49,6 @@ pub(crate) struct ModelPose {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ModelLight {
-
     Unit,
 
     Diffuse,
@@ -67,7 +66,6 @@ pub(crate) struct ModelShadow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ModelNodes {
-
     Unit,
 
     BuildingGuns { turret: bool },
@@ -79,7 +77,6 @@ pub(crate) enum ModelNodes {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ModelImage {
-
     pub page: usize,
 
     pub uv_origin: [f32; 2],
@@ -124,7 +121,6 @@ struct PartLayout {
 }
 
 impl PartLayout {
-
     fn posed<'a>(
         &'a self,
         model: &'a Model,
@@ -145,7 +141,6 @@ impl PartLayout {
 }
 
 struct Layout {
-
     to_voxels: Mat4,
     parts: Vec<(ModelPart, PartLayout)>,
 
@@ -325,8 +320,10 @@ fn shadow_camera(matrix: Mat4, bottom: f32, considered_aircraft: bool) -> Mat4 {
 }
 
 fn part_nodes(model: &Model, node: usize) -> Vec<PartNode> {
-    let mut nodes = Vec::new();
-    let mut stack = vec![node];
+    let limit = model.nodes.len();
+    let mut nodes = Vec::with_capacity(limit);
+    let mut stack = Vec::with_capacity(limit.max(1));
+    stack.push(node);
     let mut visited = 0;
     while let Some(index) = stack.pop() {
         visited += 1;
@@ -436,7 +433,6 @@ pub struct ModelFrame {
 }
 
 impl ModelFrame {
-
     pub(crate) fn begin_frame(
         &mut self,
         device: &wgpu::Device,
@@ -1677,7 +1673,6 @@ mod tests {
 
     #[test]
     fn mip_levels_average_the_level_above() {
-
         let mut rgba = Vec::with_capacity(2);
         for _ in 0..2 {
             for x in 0..4 {
