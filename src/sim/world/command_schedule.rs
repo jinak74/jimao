@@ -60,7 +60,6 @@ use crate::sim::world::world_orders::control_projection;
 use crate::util::lepton::BRIDGE_DECK_HEIGHT_LEVELS;
 
 impl Simulation {
-
     fn command_uses_frame_ingress(command: &Command, is_network: bool) -> bool {
         command.uses_frame_ingress() || is_network && matches!(command, Command::MoveFlash { .. })
     }
@@ -121,7 +120,6 @@ pub fn queue_options_request(
 }
 
 impl Simulation {
-
     pub fn issue_local_command(&mut self, command: CommandEnvelope) -> bool {
         self.issue_local_commands([command])
     }
@@ -158,7 +156,6 @@ pub fn issue_local_command(
 }
 
 impl Simulation {
-
     pub fn issue_local_commands(
         &mut self,
         commands: impl IntoIterator<Item = CommandEnvelope>,
@@ -191,22 +188,32 @@ impl Simulation {
     }
 
     pub fn take_jol_local_orders(&mut self) -> Vec<Command> {
-        self.jol_local_orders.as_mut().map(std::mem::take).unwrap_or_default()
+        self.jol_local_orders
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn jol_exit_requested(&self) -> bool {
         self.jol_local_orders.as_ref().is_some_and(|orders| {
-            orders.iter().any(|order| matches!(order, Command::ExitMatch))
+            orders
+                .iter()
+                .any(|order| matches!(order, Command::ExitMatch))
         })
     }
 
-    fn route_jol_local_orders(&mut self, commands: impl IntoIterator<Item = CommandEnvelope>) -> bool {
+    fn route_jol_local_orders(
+        &mut self,
+        commands: impl IntoIterator<Item = CommandEnvelope>,
+    ) -> bool {
         let commands: Vec<_> = commands.into_iter().collect();
         let mut local_view = Vec::with_capacity(commands.len());
         let mut outbound = Vec::with_capacity(commands.len());
         for mut envelope in commands {
             if let Command::SynchronizedRecord { record } = &envelope.payload {
-                let Some(decoded) = self.decode_native_command_record(record, envelope.execute_tick) else {
+                let Some(decoded) =
+                    self.decode_native_command_record(record, envelope.execute_tick)
+                else {
                     return false;
                 };
                 envelope = decoded;
@@ -219,11 +226,16 @@ impl Simulation {
         }
         let limit = jimao_jol_protocol::MAX_COMMANDS_PER_SEAT;
         let queued = self.jol_local_orders.as_ref().map_or(0, Vec::len);
-        if queued.saturating_add(outbound.len()) > limit || !self.issue_simulation_local_commands(local_view) {
+        if queued.saturating_add(outbound.len()) > limit
+            || !self.issue_simulation_local_commands(local_view)
+        {
             return false;
         }
         // 화면 명령은 로컬에 남고 전투 명령은 확정 프레임으로 돌아온다.
-        self.jol_local_orders.as_mut().expect("JOL input is enabled").extend(outbound);
+        self.jol_local_orders
+            .as_mut()
+            .expect("JOL input is enabled")
+            .extend(outbound);
         true
     }
 }
@@ -412,7 +424,6 @@ fn prepare_local_command(
 }
 
 impl Simulation {
-
     pub fn pending_local_command_count(&self) -> usize {
         self.local_commands.native_len()
     }
@@ -611,7 +622,6 @@ pub(super) fn admit_queued_command(
         if session.execution_topology().is_lockstep() {
             crate::sim::command_queue::NETWORK_COMMAND_CAPACITY
         } else {
-
             crate::sim::command_queue::SINGLE_PLAYER_DOLIST_CAPACITY
                 .saturating_sub(local_commands.native_len())
         },
@@ -629,7 +639,6 @@ pub(super) fn admit_queued_command(
 }
 
 impl Simulation {
-
     pub fn admit_native_command_record(
         &mut self,
         record: crate::sim::command::CommandRecord,
@@ -675,7 +684,6 @@ pub fn admit_native_command_record(
 }
 
 impl Simulation {
-
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn transfer_local_commands(&mut self) {
         transfer_local_commands(
@@ -707,7 +715,6 @@ pub(crate) fn transfer_local_commands(
     let entries: Vec<_> = local_commands.take_prefix(count).collect();
     for command in entries {
         if replaying_recorded_commands {
-
             let future = command.record().map_or_else(
                 || {
                     command
@@ -734,7 +741,6 @@ pub(crate) fn transfer_local_commands(
 }
 
 impl Simulation {
-
     pub fn queue_command(&mut self, command: CommandEnvelope) {
         queue_command(
             &self.session,
@@ -783,7 +789,6 @@ pub fn queue_command(
 }
 
 impl Simulation {
-
     pub fn queue_commands(&mut self, commands: impl IntoIterator<Item = CommandEnvelope>) {
         queue_commands(
             &self.session,
@@ -826,7 +831,6 @@ pub fn queue_commands(
 }
 
 impl Simulation {
-
     pub fn pending_command_snapshot(&self) -> Vec<CommandEnvelope> {
         pending_command_snapshot(
             &self.substrate.entities,
@@ -855,7 +859,6 @@ pub fn pending_command_snapshot(
 }
 
 impl Simulation {
-
     pub fn has_pending_selection_commands(&self) -> bool {
         has_pending_selection_commands(
             &self.substrate.entities,
@@ -925,7 +928,6 @@ fn queued_commands_with_rules<'a>(
 }
 
 impl Simulation {
-
     pub fn projected_control_groups(&self) -> [Vec<u64>; 10] {
         projected_control_groups(
             &self.substrate.entities,
@@ -974,7 +976,6 @@ fn project_control_groups<'a>(
     >,
     entities: impl Iterator<Item = &'a crate::sim::game_entity::GameEntity>,
 ) -> [Vec<u64>; 10] {
-
     let assignments: Vec<(i32, std::collections::HashSet<u64>)> = queued_commands(
         entity_store,
         session,
@@ -1010,7 +1011,6 @@ fn project_control_groups<'a>(
 }
 
 impl Simulation {
-
     pub fn pending_paid_super_weapon_sequence(
         &self,
         owner: InternedId,
@@ -1078,7 +1078,6 @@ pub fn pending_paid_super_weapon_sequence(
 }
 
 impl Simulation {
-
     pub fn projected_paid_super_weapon_selection(
         &self,
         owner: InternedId,
@@ -1153,7 +1152,6 @@ pub fn projected_paid_super_weapon_selection(
 }
 
 impl Simulation {
-
     pub fn projected_in_game_options_speed(&self) -> Option<u8> {
         projected_in_game_options_speed(
             &self.substrate.entities,
@@ -1214,7 +1212,6 @@ pub fn projected_in_game_options_speed(
 }
 
 impl Simulation {
-
     pub fn executed_exit_owner_pending(&self) -> bool {
         self.executed_exit_owner.is_some()
     }
@@ -1233,7 +1230,6 @@ pub fn has_departed_senders(departed_senders: &Vec<i8>) -> bool {
 }
 
 impl Simulation {
-
     pub fn take_departed_senders(&mut self) -> Vec<i8> {
         take_departed_senders(&mut self.departed_senders)
     }
@@ -1244,7 +1240,6 @@ pub fn take_departed_senders(departed_senders: &mut Vec<i8>) -> Vec<i8> {
 }
 
 impl Simulation {
-
     pub fn take_due_commands(&mut self) -> Vec<CommandEnvelope> {
         take_due_commands(&self.session, &mut self.pending_commands)
     }
@@ -1277,7 +1272,6 @@ pub fn take_due_commands(
 }
 
 impl Simulation {
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn take_frame_commands_for_test(&mut self) -> Vec<CommandEnvelope> {
         take_frame_commands_for_test(
@@ -1337,7 +1331,6 @@ pub fn take_frame_commands_for_test(
 }
 
 impl Simulation {
-
     pub(super) fn admit_frame_commands(
         &mut self,
         commands: impl IntoIterator<Item = CommandEnvelope>,
@@ -1443,7 +1436,6 @@ impl Simulation {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> (bool, bool) {
-
         let scatter_bridge_before = match cmd.payload {
             Command::Scatter { entity_id } => self
                 .substrate
@@ -1541,7 +1533,6 @@ pub(super) fn successful_non_wall_placement_owner(
 }
 
 impl Simulation {
-
     fn formation_key(command: &impl FormationCommand) -> Option<((u8, i32, u8, i32), u16, u16)> {
         if let Some(record) = command.formation_record() {
             return Self::native_formation_key(record);
@@ -1590,7 +1581,6 @@ impl Simulation {
             return None;
         };
         Some((
-
             (
                 p[MEGAMISSION_ACTION_OFFSET],
                 i32::from_le_bytes(
@@ -1807,7 +1797,7 @@ pub(super) fn adjust_staged_megamission_destinations(
                 run_start = run_end;
                 continue;
             }
-            let mut members = Vec::new();
+            let mut members = Vec::with_capacity(run_end - run_start);
             for (command_index, command) in commands[run_start..run_end].iter().enumerate() {
                 let Some(entity_id) = crate::sim::world::Simulation::formation_entity_id(command)
                 else {
@@ -1822,7 +1812,6 @@ pub(super) fn adjust_staged_megamission_destinations(
                     continue;
                 }
                 if sender.is_some_and(|(owner, source, granted_source)| {
-
                     let granted_source = granted_source.filter(|_| {
                         command.admitted_formation_record().is_some_and(|record| {
                             record.house_id() == source
@@ -2078,7 +2067,6 @@ fn due_command_house_order<'a>(
 }
 
 impl Simulation {
-
     pub(super) fn apply_due_frame_ingress_commands(
         &mut self,
         commands: &[CommandEnvelope],
@@ -2133,7 +2121,6 @@ impl Simulation {
         self.dispatch_owned_commands(commands, rules, execute_tick, frame_effects)
             .expect("component command dispatch must succeed")
     }
-
 }
 
 pub(super) fn command_dispatch_mode(session: &ScenarioSession) -> CommandDispatchMode {
@@ -2237,7 +2224,6 @@ fn write_formation_destination(
     record: &mut crate::sim::command::CommandRecord,
     destination: (i16, i16),
 ) {
-
     let Ok((token, _)) = crate::sim::command::MegaMissionTarget::Cell {
         x: destination.0,
         y: destination.1,
