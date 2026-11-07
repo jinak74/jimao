@@ -103,7 +103,6 @@ pub struct TeamTypeDefinition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamTypeIniMetadata {
-
     #[serde(default)]
     house: Option<TeamTypeHouse>,
 
@@ -326,7 +325,6 @@ impl AiTriggerTrackRecord {
 
 #[derive(Debug, Clone, Copy)]
 struct AiTriggerFeedbackRules {
-
     success_weight_delta: NativeF64Bits,
 
     failure_weight_delta: NativeF64Bits,
@@ -387,14 +385,9 @@ pub struct TeamScriptMember {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TeamScriptRefusal {
-    UnsupportedAction {
-        action_id: i32,
-    },
+    UnsupportedAction { action_id: i32 },
 
-    InvalidArgument {
-        action_id: i32,
-        argument: i32,
-    },
+    InvalidArgument { action_id: i32, argument: i32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -411,7 +404,6 @@ pub enum TeamTarget {
 }
 
 impl TeamTarget {
-
     pub(crate) const fn target_kind(self) -> crate::sim::combat::TargetKind {
         match self {
             Self::Cell { x, y } => crate::sim::combat::TargetKind::Cell(x as u16, y as u16),
@@ -421,7 +413,6 @@ impl TeamTarget {
 }
 
 impl From<crate::sim::combat::TargetKind> for TeamTarget {
-
     fn from(target: crate::sim::combat::TargetKind) -> Self {
         match target {
             crate::sim::combat::TargetKind::Cell(x, y) => Self::Cell {
@@ -609,14 +600,12 @@ impl TeamScriptState {
 
 #[derive(Debug, Clone, Default)]
 struct MemberTeams {
-
     teams: LookupMap<u64, u64>,
 
     listed: Vec<u64>,
 }
 
 impl MemberTeams {
-
     const LISTED_IDS: u64 = 1 << 24;
 
     fn get(&self, id: &u64) -> Option<&u64> {
@@ -662,7 +651,6 @@ impl MemberTeams {
 
 impl Serialize for MemberTeams {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-
         self.teams
             .iter()
             .collect::<BTreeMap<_, _>>()
@@ -720,7 +708,6 @@ pub struct TeamScriptVm {
 }
 
 impl TeamScriptVm {
-
     pub(crate) fn copy_members(&mut self, team_id: u64) -> Vec<u64> {
         let mut ids = std::mem::take(&mut self.member_ids);
         if let Some(team) = self.teams.get(&team_id) {
@@ -920,7 +907,10 @@ impl TeamScriptVm {
                 slot.1 -= 1;
             }
         }
-        let mut needed = Vec::new();
+        let slots = remaining.iter().fold(0usize, |total, &(_, count)| {
+            total.saturating_add(usize::try_from(count).unwrap_or(0))
+        });
+        let mut needed = Vec::with_capacity(slots);
         for (member_type, count) in remaining {
             needed.extend(std::iter::repeat_n(
                 member_type,
@@ -1146,7 +1136,6 @@ impl TeamScriptVm {
         target: TeamTarget,
         terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     ) {
-
         let matches = |held: TeamTarget| {
             crate::sim::components::NavTargetRef::from(held.target_kind())
                 .same_pointer(target.target_kind().into(), terrain)
@@ -1185,7 +1174,6 @@ impl TeamScriptVm {
 }
 
 impl TeamScriptState {
-
     fn new(
         id: u64,
         owner: InternedId,
@@ -1286,7 +1274,6 @@ impl TeamScriptState {
 }
 
 impl TeamScriptVm {
-
     pub(crate) fn retains_dummy_cell(
         &self,
         terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
@@ -1303,7 +1290,6 @@ impl TeamScriptVm {
     }
 
     pub(crate) fn hash_state(&self, current_frame: i32, hasher: &mut impl Hasher) {
-
         self.teams.len().hash(hasher);
         for (id, team) in self.teams.iter() {
             id.hash(hasher);
@@ -1571,6 +1557,8 @@ mod firesale_retail_tests;
 #[cfg(all(test, tests_sim_t_z))]
 mod group_recruitment_tests;
 #[cfg(all(test, tests_sim_t_z))]
+mod jim_only_distance_tests;
+#[cfg(all(test, tests_sim_t_z))]
 mod oracle_tests;
 #[cfg(all(test, tests_sim_t_z))]
 mod packed_cell_tests;
@@ -1584,8 +1572,6 @@ mod recruit_oracle_tests;
 pub(crate) mod reinforcements_tests;
 #[cfg(all(test, tests_sim_t_z))]
 mod type_conversion_tests;
-#[cfg(all(test, tests_sim_t_z))]
-mod jim_only_distance_tests;
 
 fn hash_member_ids(count: usize, ids: impl Iterator<Item = u64>, hasher: &mut impl Hasher) {
     count.hash(hasher);
