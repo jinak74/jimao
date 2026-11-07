@@ -40,7 +40,6 @@ pub type HouseAllianceMap = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HouseDefinition {
-
     pub name: String,
 
     pub color: HouseColorIndex,
@@ -95,7 +94,6 @@ impl HouseDefinition {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HouseRoster {
-
     pub houses: Vec<HouseDefinition>,
 }
 
@@ -107,7 +105,6 @@ pub(crate) fn find_house_index<'a>(
 }
 
 impl HouseRoster {
-
     pub fn color_map(&self) -> HouseColorMap {
         self.houses
             .iter()
@@ -123,7 +120,6 @@ impl HouseRoster {
         for (source_index, house) in self.houses.iter().enumerate() {
             let source = normalize_house_name(&house.name);
             for (target_index, ally) in self.houses.iter().enumerate() {
-
                 if source_index == target_index
                     || house.allies & 1u32.wrapping_shl(target_index as u32) == 0
                 {
@@ -285,8 +281,9 @@ fn parse_scenario_base_plan(
             section.name
         );
     }
-    let mut nodes = Vec::new();
-    for index in 0..node_count.clamp(0, MAX_NODES) {
+    let node_limit = node_count.clamp(0, MAX_NODES);
+    let mut nodes = Vec::with_capacity(usize::try_from(node_limit).unwrap_or(0));
+    for index in 0..node_limit {
         let (key_bytes, key_len) = scenario_base_node_key(index);
         let key = std::str::from_utf8(&key_bytes[..key_len]).unwrap_or("");
         let value = section.read_name(key, 0x80).unwrap_or("");
@@ -477,7 +474,6 @@ mod tests {
 
     #[test]
     fn ui_name_reads_at_most_31_bytes_and_empty_is_absent() {
-
         let long = "K".repeat(40);
         let ini = IniFile::from_str(&format!(
             "[Houses]\n0=A\n1=B\n[A]\nUIName={long}\n[B]\nUIName=\n"
