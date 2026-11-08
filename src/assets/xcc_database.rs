@@ -8,6 +8,8 @@
     )
 )]
 
+use std::collections::HashMap;
+
 use crate::assets::mix_hash::mix_hash;
 
 #[derive(Debug, Clone)]
@@ -20,6 +22,7 @@ pub struct XccEntry {
 
 pub struct XccDatabase {
     entries: Vec<XccEntry>,
+    folded_name: HashMap<String, usize>,
 }
 
 pub const DEFAULT_XCC_DATABASE_PATH: &str =
@@ -72,7 +75,17 @@ impl XccDatabase {
             entries.len().saturating_sub(count),
         );
 
-        Ok(Self { entries })
+        let mut folded_name = HashMap::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            folded_name
+                .entry(entry.filename.to_ascii_uppercase())
+                .or_insert(index);
+        }
+
+        Ok(Self {
+            entries,
+            folded_name,
+        })
     }
 
     pub fn load_from_disk() -> Result<Self, String> {
@@ -112,9 +125,10 @@ impl XccDatabase {
     }
 
     pub fn find(&self, filename: &str) -> Option<&XccEntry> {
-        self.entries
-            .iter()
-            .find(|entry| entry.filename.eq_ignore_ascii_case(filename))
+        let index = crate::util::native_string::with_ascii_uppercase(filename, |key| {
+            self.folded_name.get(key).copied()
+        })?;
+        self.entries.get(index)
     }
 
     pub fn by_extension(&self, ext: &str) -> Vec<&XccEntry> {
