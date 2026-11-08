@@ -12,11 +12,11 @@ use crate::rules::ini_parser::{IniFile, IniSection};
 use crate::rules::object_image::ImageTheater;
 use crate::rules::retail_sources::{RetailArchive, registered_retail, retail_archive};
 
-use crate::rules::theater::{THEATER_DEFS, TheaterDef, theater_def, theater_ini_name};
 pub use crate::rules::theater::{
     JIM_THEATER_KEYS, theater_extension, theater_ini_names, theater_names_and_extensions,
     theater_radar_brightness,
 };
+use crate::rules::theater::{THEATER_DEFS, TheaterDef, theater_def, theater_ini_name};
 
 mod simulation_content;
 
@@ -44,7 +44,6 @@ pub struct TileImage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TilesetBounds {
-
     pub start: u16,
 
     pub count: u16,
@@ -66,7 +65,6 @@ pub struct TheaterCliffRanges {
 }
 
 impl TheaterCliffRanges {
-
     pub fn is_special_terrain_tile(&self, tile_id: i32, sub_tile: u8) -> bool {
         if in_fixed_range(self.cliff_set, tile_id, 0x28) {
             return true;
@@ -163,7 +161,6 @@ fn in_signed_tile_window(start: i32, tile_id: i32, len: i32) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileAnimAttachment {
-
     pub anim_name: String,
 
     pub x_offset: i32,
@@ -181,7 +178,6 @@ const TILE_ANIM_DEFAULT_OFFSET: i32 = 0;
 const TILE_ANIM_DEFAULT_Z_ADJUST: i32 = 0;
 
 pub struct TilesetLookup {
-
     entries: Vec<Option<String>>,
 
     variant_filenames: Vec<Vec<String>>,
@@ -215,7 +211,6 @@ const MAX_USABLE_TILE_SLOTS: usize = u16::MAX as usize;
 const MAX_TILESET_ORDINAL: u32 = u16::MAX as u32;
 
 impl TilesetLookup {
-
     pub fn filename(&self, tile_index: i32) -> Option<&str> {
         if tile_index < 0 {
             return None;
@@ -417,7 +412,6 @@ fn parse_tileset_sections(ini: &IniFile, extension: &str) -> Result<TilesetLooku
 
     let mut idx = 0u32;
     while let Some((section, tiles_in_set)) = read_tileset_row(ini, idx)? {
-
         let filename: &str = section.read_name("FileName", 0x40).unwrap_or("");
         let set_name: &str = section.read_name("SetName", 0x40).unwrap_or("No Name");
 
@@ -480,7 +474,6 @@ fn parse_tileset_sections(ini: &IniFile, extension: &str) -> Result<TilesetLooku
         };
 
         if filename.is_empty() {
-
             for _ in 0..usize::from(tiles_in_set) {
                 entries.push(None);
                 variant_filenames.push(Vec::new());
@@ -488,7 +481,6 @@ fn parse_tileset_sections(ini: &IniFile, extension: &str) -> Result<TilesetLooku
                 tile_anims.push(None);
             }
         } else {
-
             for i in 1..=u32::from(tiles_in_set) {
                 let main_name = format!("{}{:02}.{}", filename, i, extension);
                 entries.push(Some(main_name));
@@ -520,7 +512,6 @@ fn parse_tileset_sections(ini: &IniFile, extension: &str) -> Result<TilesetLooku
 }
 
 fn parse_tile_anim(section: &IniSection, tile_ordinal: u32) -> Option<TileAnimAttachment> {
-
     let anim_name = section
         .read_name(&format!("Tile{:02}Anim", tile_ordinal), 0x80)
         .filter(|name| !crate::rules::ini_parser::is_native_none_type_name(name))?;
@@ -589,7 +580,6 @@ pub struct TheaterData {
 }
 
 impl TheaterData {
-
     pub fn uses_bundled_ice(&self) -> bool {
         self.terrain_files == TerrainFiles::BundledIce
     }
@@ -607,7 +597,6 @@ pub struct BridgeMiddleTiles {
 }
 
 impl BridgeMiddleTiles {
-
     pub fn from_theater(td: &TheaterData) -> Option<Self> {
         let [middle_1, middle_2] = td.bridge_middles();
         let keys = [middle_1?, middle_2?];
@@ -631,7 +620,6 @@ impl BridgeMiddleTiles {
 }
 
 pub struct ChangedTiles {
-
     pub files: Vec<String>,
 
     pub digest: Option<String>,
@@ -647,7 +635,8 @@ pub fn changed_tiles(asset_manager: &AssetManager) -> ChangedTiles {
             registered_index.entry(entry.id).or_insert(position);
         }
     }
-    let mut files = Vec::with_capacity(THEATER_DEFS.len());
+    let mut files = Vec::new();
+    let mut seen_files = HashSet::new();
     let mut digest: Option<crate::util::sha256::Sha256> = None;
     for (_, def) in THEATER_DEFS {
         let Some(lookup) = asset_manager
@@ -697,7 +686,8 @@ pub fn changed_tiles(asset_manager: &AssetManager) -> ChangedTiles {
                         .map(game_folder_file),
                 };
                 let file = file.unwrap_or_else(|| name.clone());
-                if !files.contains(&file) {
+                if !seen_files.contains(&file) {
+                    seen_files.insert(file.clone());
                     files.push(file);
                 }
                 let hash = digest.get_or_insert_with(|| {
@@ -753,7 +743,6 @@ fn tile_files(pristine: &str, mut exists: impl FnMut(&str) -> bool) -> Vec<Strin
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerrainFiles {
-
     GameFolder,
 
     Original,
@@ -813,7 +802,8 @@ pub fn load_match_theater(
     network: bool,
 ) -> anyhow::Result<Option<TheaterData>> {
     let theater_name = &map.header.theater;
-    let Some(loaded) = load_scenario_theater(asset_manager, theater_name, &map.ini, network)? else {
+    let Some(loaded) = load_scenario_theater(asset_manager, theater_name, &map.ini, network)?
+    else {
         return Ok(None);
     };
     if loaded.uses_bundled_ice() || !asset_manager.names_pinned() {
@@ -1050,7 +1040,6 @@ fn original_terrain_names(
         .with_context(|| format!("Could not find retail {ini_name}. Check your game data folder in Options and try again."))?;
     let mut ini = IniFile::from_bytes(bytes)?;
     if files == TerrainFiles::BundledIce {
-
         let (mix, definitions) = crate::assets::ice_pack::load().context(
             "This map needs JIM’s ice tiles. Reinstall JIMAO to restore its Terrain folder.",
         )?;
@@ -1427,7 +1416,6 @@ struct TilePicture {
 }
 
 impl TilePicture {
-
     fn load(asset_manager: &AssetManager, name: &str, tmp: &TmpFile) -> Option<Self> {
         let max = tmp.tiles.iter().flatten().fold([1u32, 1u32], |max, tile| {
             [max[0].max(tile.pixel_width), max[1].max(tile.pixel_height)]
