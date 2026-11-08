@@ -152,19 +152,20 @@ fn adjust_heap(labels: &mut [Label], top: usize, value: Label) {
         } else {
             right
         };
-        labels[hole] = labels[child].clone();
+        labels[hole] = std::mem::take(&mut labels[child]);
         hole = child;
     }
     if 2 * hole + 1 < labels.len() {
-        labels[hole] = labels[2 * hole + 1].clone();
-        hole = 2 * hole + 1;
+        let child = 2 * hole + 1;
+        labels[hole] = std::mem::take(&mut labels[child]);
+        hole = child;
     }
     while hole > top {
         let parent = (hole - 1) / 2;
         if labels[parent].0 >= value.0 {
             break;
         }
-        labels[hole] = labels[parent].clone();
+        labels[hole] = std::mem::take(&mut labels[parent]);
         hole = parent;
     }
     labels[hole] = value;
@@ -172,12 +173,12 @@ fn adjust_heap(labels: &mut [Label], top: usize, value: Label) {
 
 fn heap_sort(labels: &mut [Label]) {
     for parent in (0..labels.len() / 2).rev() {
-        let value = labels[parent].clone();
+        let value = std::mem::take(&mut labels[parent]);
         adjust_heap(labels, parent, value);
     }
     for end in (1..labels.len()).rev() {
-        let value = labels[end].clone();
-        labels[end] = labels[0].clone();
+        let value = std::mem::take(&mut labels[end]);
+        labels[end] = std::mem::take(&mut labels[0]);
         adjust_heap(&mut labels[..end], 0, value);
     }
 }
