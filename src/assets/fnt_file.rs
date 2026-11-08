@@ -126,9 +126,8 @@ impl FntFile {
             )));
         }
 
-        let mut glyphs = HashMap::new();
         let mut slot_uses: HashMap<u32, u32> = HashMap::new();
-        let mut decoded_bytes: usize = 0;
+        let mut admitted = Vec::new();
         for (codepoint, entry) in (0u16..=u16::MAX).zip(lookup.chunks_exact(2)) {
             let index = u32::from(u16::from_le_bytes([entry[0], entry[1]]));
             if index == 0 {
@@ -140,22 +139,44 @@ impl FntFile {
             else {
                 continue;
             };
-            let Some((&width, bitmap)) = glyph_bytes.split_first() else {
+            let Some(&width) = glyph_bytes.first() else {
                 continue;
             };
             let width = u32::from(width);
             if width == 0 {
                 continue;
             }
+            *slot_uses.entry(index).or_default() += 1;
+            admitted.push((codepoint, index, width));
+        }
 
-            let rgba = decode_glyph_bitmap(bitmap, width, bitmap_rows, bytes_per_row);
+        let mut glyphs = HashMap::with_capacity(admitted.len());
+        let mut decoded_slots: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut decoded_bytes: usize = 0;
+        for (codepoint, index, width) in admitted {
+            let Some(bitmap) = glyph_stride_bytes
+                .checked_mul((index - 1) as usize)
+                .and_then(|glyph_off| bitmap_data.get(glyph_off..)?.get(1..glyph_stride_bytes))
+            else {
+                continue;
+            };
+            let rgba = if slot_uses.get(&index).is_some_and(|uses| *uses > 1) {
+                if let Some(cached) = decoded_slots.get(&index) {
+                    cached.clone()
+                } else {
+                    let rgba = decode_glyph_bitmap(bitmap, width, bitmap_rows, bytes_per_row);
+                    decoded_slots.insert(index, rgba.clone());
+                    rgba
+                }
+            } else {
+                decode_glyph_bitmap(bitmap, width, bitmap_rows, bytes_per_row)
+            };
             decoded_bytes += rgba.len();
             if decoded_bytes > MAX_DECODED_BYTES {
                 return Err(malformed(format!(
                     "glyphs decode to more than {MAX_DECODED_BYTES} bytes"
                 )));
             }
-            *slot_uses.entry(index).or_default() += 1;
             glyphs.insert(
                 codepoint,
                 FntGlyph {
