@@ -236,6 +236,24 @@ pub fn compress_chunks(data: &[u8], block_size: usize) -> Vec<u8> {
     out
 }
 
+fn matching_words(block: &[u8], left: usize, right: usize) -> usize {
+    let mut length = 0usize;
+    while let (Some(ahead), Some(here)) = (
+        block
+            .get(left + length..)
+            .and_then(|bytes| bytes.first_chunk::<8>()),
+        block
+            .get(right + length..)
+            .and_then(|bytes| bytes.first_chunk::<8>()),
+    ) {
+        if ahead != here {
+            break;
+        }
+        length += 8;
+    }
+    length
+}
+
 fn write_vle(out: &mut Vec<u8>, mut extra: usize) {
     while extra > 255 {
         out.push(0);
@@ -290,7 +308,7 @@ fn lzo1x_stream(block: &[u8], search_matches: bool) -> Vec<u8> {
             continue;
         }
         let distance = at - candidate;
-        let mut length = MIN_MATCH;
+        let mut length = MIN_MATCH + matching_words(block, candidate + MIN_MATCH, at + MIN_MATCH);
         while at + length < block.len() && block[candidate + length] == block[at + length] {
             length += 1;
         }
