@@ -242,6 +242,25 @@ pub fn compress_chunks(data: &[u8], block_size: usize) -> Vec<u8> {
     out
 }
 
+fn same_byte_run(block: &[u8], at: usize) -> usize {
+    let value = block[at];
+    let splat = u64::from_ne_bytes([value; 8]);
+    let mut run = 1usize;
+    while let Some(word) = block
+        .get(at + run..)
+        .and_then(|rest| rest.first_chunk::<8>())
+    {
+        if u64::from_ne_bytes(*word) != splat {
+            break;
+        }
+        run += 8;
+    }
+    while block.get(at + run).is_some_and(|&byte| byte == value) {
+        run += 1;
+    }
+    run
+}
+
 fn fill_and_literal_stream(block: &[u8]) -> Vec<u8> {
     const MIN_FILL: usize = 4;
     let mut out = Vec::with_capacity(block.len() / 8 + 16);
@@ -255,10 +274,7 @@ fn fill_and_literal_stream(block: &[u8]) -> Vec<u8> {
     };
     while at < block.len() {
         let value = block[at];
-        let run = block[at..]
-            .iter()
-            .take_while(|&&byte| byte == value)
-            .count();
+        let run = same_byte_run(block, at);
         if run >= MIN_FILL {
             flush(&mut out, &block[literal_start..at]);
             out.push(0xFE);
