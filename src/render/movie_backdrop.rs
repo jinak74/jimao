@@ -545,6 +545,17 @@ fn box_blur(
     (width, height): (usize, usize),
     step: (usize, usize),
 ) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    if step == (1, 0) {
+        blur_axis(from, to, width, height, true);
+        return;
+    }
+    if step == (0, 1) {
+        blur_axis(from, to, width, height, false);
+        return;
+    }
     let radius = BLUR_RADIUS as isize;
     let at = |base: usize, offset: isize, step: usize, len: usize| {
         (base as isize + offset * step as isize).clamp(0, len as isize - 1) as usize
@@ -561,6 +572,51 @@ fn box_blur(
             }
             to[y * width + x] = sum.map(|total| total / (2 * BLUR_RADIUS as u32 + 1));
         }
+    }
+}
+
+fn blur_axis(
+    from: &[[u32; 3]],
+    to: &mut [[u32; 3]],
+    width: usize,
+    height: usize,
+    horizontal: bool,
+) {
+    let denom = (2 * BLUR_RADIUS + 1) as u32;
+    let span = if horizontal { width } else { height };
+    let mut prefix = vec![[0u32; 3]; span + 1];
+    let lines = if horizontal { height } else { width };
+    for line in 0..lines {
+        prefix[0] = [0; 3];
+        for at in 0..span {
+            let sample = from[axis_index(line, at, width, horizontal)];
+            for channel in 0..3 {
+                prefix[at + 1][channel] = prefix[at][channel] + sample[channel];
+            }
+        }
+        let first = from[axis_index(line, 0, width, horizontal)];
+        let last = from[axis_index(line, span - 1, width, horizontal)];
+        for at in 0..span {
+            let lo = at.saturating_sub(BLUR_RADIUS);
+            let hi = (at + BLUR_RADIUS).min(span - 1);
+            let left = (lo as isize - (at as isize - BLUR_RADIUS as isize)) as u32;
+            let right = ((at as isize + BLUR_RADIUS as isize) - hi as isize) as u32;
+            let mut sum = [0u32; 3];
+            for channel in 0..3 {
+                sum[channel] = first[channel] * left
+                    + (prefix[hi + 1][channel] - prefix[lo][channel])
+                    + last[channel] * right;
+            }
+            to[axis_index(line, at, width, horizontal)] = sum.map(|total| total / denom);
+        }
+    }
+}
+
+fn axis_index(line: usize, at: usize, width: usize, horizontal: bool) -> usize {
+    if horizontal {
+        line * width + at
+    } else {
+        at * width + line
     }
 }
 
