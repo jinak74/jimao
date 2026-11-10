@@ -1014,12 +1014,13 @@ fn os_cursor_image(
 fn nearest_resample(canvas: &[u8], size: (u32, u32), scale: f32) -> Vec<u8> {
     let drawn = drawn_size(size, scale);
     let source = |pixel: u32, length: u32| (((pixel as f32 + 0.5) / scale) as u32).min(length - 1);
+    let columns: Vec<u32> = (0..drawn.0).map(|x| source(x, size.0)).collect();
     let mut rgba = vec![0u8; (drawn.0 as usize) * (drawn.1 as usize) * 4];
     let mut cursor = 0usize;
     for y in 0..drawn.1 {
         let row = source(y, size.1) * size.0;
-        for x in 0..drawn.0 {
-            let at = ((row + source(x, size.0)) * 4) as usize;
+        for &column in &columns {
+            let at = ((row + column) * 4) as usize;
             rgba[cursor..cursor + 4].copy_from_slice(&canvas[at..at + 4]);
             cursor += 4;
         }
