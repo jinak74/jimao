@@ -1073,11 +1073,22 @@ impl ProcessAssets {
         let theater_inis: Vec<&str> = theater_inis.iter().map(String::as_str).collect();
         let mut terrain_files =
             crate::rules::retail_sources::files_changing_shipped_inis(assets, &theater_inis);
-        for file in &self.changed_tiles(assets).files {
-            if !terrain_files.contains(file) {
-                terrain_files.push(file.clone());
+        let added_tiles = {
+            let tiles = &self.changed_tiles(assets).files;
+            let mut seen =
+                std::collections::HashSet::with_capacity(terrain_files.len() + tiles.len());
+            for file in &terrain_files {
+                seen.insert(file.as_str());
             }
-        }
+            let mut added = Vec::new();
+            for file in tiles {
+                if seen.insert(file.as_str()) {
+                    added.push(file.clone());
+                }
+            }
+            added
+        };
+        terrain_files.extend(added_tiles);
         if assets.mod_selected() {
             compared.extend(&theater_inis);
         }
@@ -1088,11 +1099,23 @@ impl ProcessAssets {
             self.changed_game_files.push("ares.mix".to_owned());
         }
         if assets.mod_selected() {
-            for file in self.changed_tiles(assets).files.clone() {
-                if !self.changed_game_files.contains(&file) {
-                    self.changed_game_files.push(file);
+            let added_tiles = {
+                let tiles = &self.changed_tiles(assets).files;
+                let mut seen = std::collections::HashSet::with_capacity(
+                    self.changed_game_files.len() + tiles.len(),
+                );
+                for file in &self.changed_game_files {
+                    seen.insert(file.as_str());
                 }
-            }
+                let mut added = Vec::new();
+                for file in tiles {
+                    if seen.insert(file.as_str()) {
+                        added.push(file.clone());
+                    }
+                }
+                added
+            };
+            self.changed_game_files.extend(added_tiles);
         } else {
             if !terrain_files.is_empty() {
                 log::info!(
