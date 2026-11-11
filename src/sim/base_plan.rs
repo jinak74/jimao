@@ -157,16 +157,21 @@ impl BasePlanState {
         packed_cell: u32,
         has_undeploy_target: bool,
     ) -> Option<usize> {
-        let selected = self.nodes.iter().position(|node| {
-            node.type_or_control == building_type_index && node.packed_cell == packed_cell
-        });
-        let selected = selected.or_else(|| {
-            has_undeploy_target.then(|| {
-                self.nodes
-                    .iter()
-                    .position(|node| node.type_or_control == building_type_index && !node.filled)
-            })?
-        });
+        let mut exact = None;
+        let mut unfilled = None;
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node.type_or_control != building_type_index {
+                continue;
+            }
+            if node.packed_cell == packed_cell {
+                exact = Some(index);
+                break;
+            }
+            if has_undeploy_target && unfilled.is_none() && !node.filled {
+                unfilled = Some(index);
+            }
+        }
+        let selected = exact.or(unfilled);
         if let Some(index) = selected {
             self.nodes[index].filled = true;
             self.nodes[index].retry_count = 0;
