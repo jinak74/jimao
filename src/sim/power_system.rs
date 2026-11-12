@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
@@ -278,11 +278,7 @@ impl PowerState {
             (&mut self.ares.keep_online, keep_online),
             (&mut self.ares.overpower, overpower),
         ] {
-            for item in items {
-                if let Some(index) = list.iter().position(|entry| entry == item) {
-                    list.remove(index);
-                }
-            }
+            erase_listed_copies(list, items);
         }
         self.invalidate(false);
     }
@@ -746,6 +742,23 @@ fn recalculate_power_for_owner(
     if surplus_drain_scale(rules).is_some() {
         state.surplus_drain = drained;
     }
+}
+
+fn erase_listed_copies(list: &mut Vec<String>, items: &[String]) {
+    if items.is_empty() || list.is_empty() {
+        return;
+    }
+    let mut pending = HashMap::<&str, usize>::with_capacity(items.len());
+    for item in items {
+        *pending.entry(item.as_str()).or_default() += 1;
+    }
+    list.retain(|entry| match pending.get_mut(entry.as_str()) {
+        Some(left) if *left > 0 => {
+            *left -= 1;
+            false
+        }
+        _ => true,
+    });
 }
 
 fn surplus_drain_scale(rules: &RuleSet) -> Option<i32> {
