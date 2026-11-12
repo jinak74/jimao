@@ -958,6 +958,15 @@ fn find_crc_index_slot<T>(pairs: &[(i32, T)], crc: i32) -> Option<usize> {
 }
 
 fn insert_source_index<T: Copy>(pairs: &mut Vec<(i32, T)>, crc: i32, value: T) {
+    // A sorted index with distinct CRCs already holds the value a binary search would
+    // return, so the new key can shift into place. Duplicate CRCs still collapse to
+    // the search hit before the new key is inserted ahead of any equal CRC.
+    let distinct = pairs.windows(2).all(|pair| pair[0].0 != pair[1].0);
+    if distinct {
+        let at = pairs.partition_point(|&(existing, _)| existing < crc);
+        pairs.insert(at, (crc, value));
+        return;
+    }
     let mut selected = Vec::with_capacity(pairs.len() + 1);
     for &(existing, _) in pairs.iter() {
         if selected.last().is_none_or(|&(last, _)| last != existing) {
