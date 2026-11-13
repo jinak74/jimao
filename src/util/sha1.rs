@@ -39,25 +39,36 @@ fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
             (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
                 .rotate_left(1);
     }
-    let [mut a, mut b, mut c, mut d, mut e] = *state;
-    for (index, word) in words.iter().enumerate() {
-        let (f, k) = match index {
-            0..20 => ((b & c) | (!b & d), 0x5a82_7999),
-            20..40 => (b ^ c ^ d, 0x6ed9_eba1),
-            40..60 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
-            _ => (b ^ c ^ d, 0xca62_c1d6),
-        };
+    fn step(
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u32,
+        e: u32,
+        f: u32,
+        k: u32,
+        word: u32,
+    ) -> (u32, u32, u32, u32, u32) {
         let temp = a
             .rotate_left(5)
             .wrapping_add(f)
             .wrapping_add(e)
             .wrapping_add(k)
-            .wrapping_add(*word);
-        e = d;
-        d = c;
-        c = b.rotate_left(30);
-        b = a;
-        a = temp;
+            .wrapping_add(word);
+        (temp, a, b.rotate_left(30), c, d)
+    }
+    let [mut a, mut b, mut c, mut d, mut e] = *state;
+    for &word in &words[..20] {
+        (a, b, c, d, e) = step(a, b, c, d, e, (b & c) | (!b & d), 0x5a82_7999, word);
+    }
+    for &word in &words[20..40] {
+        (a, b, c, d, e) = step(a, b, c, d, e, b ^ c ^ d, 0x6ed9_eba1, word);
+    }
+    for &word in &words[40..60] {
+        (a, b, c, d, e) = step(a, b, c, d, e, (b & c) | (b & d) | (c & d), 0x8f1b_bcdc, word);
+    }
+    for &word in &words[60..] {
+        (a, b, c, d, e) = step(a, b, c, d, e, b ^ c ^ d, 0xca62_c1d6, word);
     }
     for (slot, value) in state.iter_mut().zip([a, b, c, d, e]) {
         *slot = slot.wrapping_add(value);
