@@ -1184,10 +1184,29 @@ fn scan_docking_type(
         return None;
     }
 
-    let buildings = houses.get(&owner)?.base_projection().buildings().to_vec();
+    // Snapshot the projection before CanEnter, which borrows the house table again.
+    // Bases that fit the stack never allocate; a larger base still keeps list order.
+    let mut stack = [0u64; 64];
+    let mut heap = Vec::new();
+    let count = {
+        let live = houses.get(&owner)?.base_projection().buildings();
+        if live.len() <= stack.len() {
+            let count = live.len();
+            stack[..count].copy_from_slice(live);
+            count
+        } else {
+            heap.extend_from_slice(live);
+            heap.len()
+        }
+    };
+    let buildings: &[u64] = if heap.is_empty() {
+        &stack[..count]
+    } else {
+        &heap
+    };
     let mut found: Option<u64> = None;
     let mut nearest = -1_i64;
-    for &sid in &buildings {
+    for &sid in buildings {
         let Some(entity) = substrate.entities.get(sid) else {
             continue;
         };
@@ -1317,8 +1336,10 @@ pub(crate) fn count_purifiers_for_owner(
     owner: InternedId,
 ) -> i32 {
     entities
-        .values()
-        .filter(|e| e.owner() == owner && counts_as_purifier(interner, rules, e))
+        .owned_ids(owner, EntityCategory::Structure)
+        .iter()
+        .filter_map(|&id| entities.get(id))
+        .filter(|e| counts_as_purifier(interner, rules, e))
         .count() as i32
 }
 
