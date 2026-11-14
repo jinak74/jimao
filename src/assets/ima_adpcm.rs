@@ -70,6 +70,9 @@ impl ImaAdpcmState {
 }
 
 pub(crate) fn decode_nibbles(data: &[u8], state: &mut ImaAdpcmState, out: &mut Vec<i16>) {
+    if let Some(samples) = data.len().checked_mul(2) {
+        out.reserve(samples);
+    }
     for &byte in data {
         out.push(state.decode_nibble(byte & 0x0F));
         out.push(state.decode_nibble((byte >> 4) & 0x0F));
@@ -165,6 +168,13 @@ impl ImaBlockDecoder {
         }
 
         let payload = &block[preamble..];
+        if group != 0
+            && let Some(groups) = payload.len().checked_div(group)
+            && let Some(frames) = groups.checked_mul(8)
+            && let Some(samples) = frames.checked_mul(channels)
+        {
+            out.reserve(samples);
+        }
         if channels == 1 {
             let mut state = self.states[0];
             decode_nibbles(payload, &mut state, out);
