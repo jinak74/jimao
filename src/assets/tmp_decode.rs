@@ -512,6 +512,38 @@ fn overlay_extra(
         ));
     }
     let buf_height: usize = pixels.len() / buf_width;
+    let origin_x = i64::from(extra_x) - i64::from(buf_origin_x);
+    let origin_y = i64::from(extra_y) - i64::from(buf_origin_y);
+    let covered_x = origin_x + i64::from(extra_width);
+    let covered_y = origin_y + i64::from(extra_height);
+    let rect_inside = extra_width == 0
+        || extra_height == 0
+        || (origin_x >= 0
+            && origin_y >= 0
+            && covered_x <= buf_width as i64
+            && covered_y <= buf_height as i64);
+    if rect_inside && extra_width != 0 && extra_height != 0 {
+        let origin_x = origin_x as usize;
+        let mut dest_row = origin_y as usize * buf_width + origin_x;
+        let mut src_row = 0usize;
+        let row_bytes = extra_width as usize;
+        for _ in 0..extra_height {
+            let color = &extra_data[src_row..src_row + row_bytes];
+            for (ex, &val) in color.iter().enumerate() {
+                if val == 0 {
+                    continue;
+                }
+                let dest = dest_row + ex;
+                pixels[dest] = val;
+                if let Some(extra_z_data) = extra_z_data {
+                    depth[dest] = extra_z_data[src_row + ex];
+                }
+            }
+            dest_row += buf_width;
+            src_row += row_bytes;
+        }
+        return Ok(());
+    }
     for ey in 0..extra_height {
         for ex in 0..extra_width {
             let src_idx: usize = ey as usize * extra_width as usize + ex as usize;
