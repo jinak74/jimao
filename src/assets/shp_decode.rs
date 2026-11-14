@@ -83,6 +83,8 @@ pub fn decode_rle_frame(data: &[u8], width: usize, height: usize) -> Result<Vec<
                 .try_reserve_exact(pixel_count - pixels.len())
                 .map_err(reserve_error)?;
         }
+        let row_at = pixels.len();
+        pixels.resize(row_at + width, 0);
         offset = prefix_end;
         let mut row_pixels = 0usize;
 
@@ -96,7 +98,7 @@ pub fn decode_rle_frame(data: &[u8], width: usize, height: usize) -> Result<Vec<
             let byte = data[offset];
             offset += 1;
             if byte != 0 {
-                pixels.push(byte);
+                pixels[row_at + row_pixels] = byte;
                 row_pixels += 1;
                 continue;
             }
@@ -108,9 +110,7 @@ pub fn decode_rle_frame(data: &[u8], width: usize, height: usize) -> Result<Vec<
             }
             let count = data[offset] as usize;
             offset += 1;
-            let visible_count = count.min(width - row_pixels);
-            pixels.extend(std::iter::repeat_n(0u8, visible_count));
-            row_pixels += visible_count;
+            row_pixels += count.min(width - row_pixels);
         }
 
         offset = line_end;
