@@ -159,12 +159,30 @@ impl Foundation {
     }
 
     pub fn cell_bounds(&self) -> (i16, i16, i16, i16) {
-        self.cell_offsets()
-            .fold(None, |bounds, (x, y)| {
-                let (min_x, min_y, max_x, max_y) = bounds.unwrap_or((512, 512, -512, -512));
-                Some((min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)))
-            })
-            .unwrap_or((0, 0, 0, 0))
+        match self {
+            Self::Stock(id) => {
+                let def = &FOUNDATION_TABLE[usize::from(*id)];
+                if def.width == 0 || def.height == 0 {
+                    (0, 0, 0, 0)
+                } else {
+                    (
+                        0,
+                        0,
+                        i16::try_from(def.width - 1).unwrap_or(i16::MAX),
+                        i16::try_from(def.height - 1).unwrap_or(i16::MAX),
+                    )
+                }
+            }
+            Self::Custom(custom) => {
+                let mut bounds = None;
+                for &(x, y) in &custom.cells {
+                    let (min_x, min_y, max_x, max_y) = bounds.unwrap_or((512, 512, -512, -512));
+                    bounds = Some((min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)));
+                }
+                bounds.unwrap_or((0, 0, 0, 0))
+            }
+            Self::InvalidCustom => unreachable!("invalid foundation rejected before projection"),
+        }
     }
 
     pub fn placement_origin_at_cursor(&self, cursor: (u16, u16)) -> (u16, u16) {
