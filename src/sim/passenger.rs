@@ -1657,12 +1657,29 @@ impl Simulation {
         {
             return;
         }
-        let passengers: Vec<u64> = transport
-            .passenger_role()
-            .cargo()
-            .map(|cargo| cargo.passengers().to_vec())
-            .unwrap_or_default();
-        for passenger in passengers {
+        let mut stack = [0u64; 24];
+        let mut heap = Vec::new();
+        let count = {
+            let ids = transport
+                .passenger_role()
+                .cargo()
+                .map(|cargo| cargo.passengers())
+                .unwrap_or(&[]);
+            if ids.len() <= stack.len() {
+                let count = ids.len();
+                stack[..count].copy_from_slice(ids);
+                count
+            } else {
+                heap.extend_from_slice(ids);
+                heap.len()
+            }
+        };
+        let passengers: &[u64] = if heap.is_empty() {
+            &stack[..count]
+        } else {
+            &heap
+        };
+        for &passenger in passengers {
 
             let _ = self.assign_target_represented(passenger, target, rules, frame_effects);
         }
