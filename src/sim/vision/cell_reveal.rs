@@ -815,6 +815,32 @@ fn with_shroud_pending(body: impl FnOnce(&mut Vec<(u16, u16)>)) {
     });
 }
 
+fn diamond_rows_are_exact(size: (i32, i32)) -> bool {
+    let (width, height) = size;
+    let Some(doubled) = height.checked_mul(2) else {
+        return false;
+    };
+    let Some(far) = width.checked_add(doubled) else {
+        return false;
+    };
+    (-1_048_576..1_048_576).contains(&width) && (-1_048_576..1_048_576).contains(&far)
+}
+
+fn diamond_xs(size: (i32, i32), y: u16, side: u16) -> std::ops::Range<u16> {
+    let near = i64::from(size.0);
+    let far = near + i64::from(size.1) * 2;
+    let y = i64::from(y);
+    let side = i64::from(side);
+    let lo = (near - y).max(y - near) + 1;
+    let hi = (far - y).min(near + y - 1);
+    let lo = lo.clamp(0, side);
+    let hi = hi.clamp(-1, side - 1);
+    if lo > hi {
+        return 0..0;
+    }
+    (lo as u16)..(hi as u16 + 1)
+}
+
 impl FogState {
 
     pub(crate) fn grow_shroud(
@@ -834,13 +860,23 @@ impl FogState {
         // its own buffer so the outer scan is not cleared under it.
         with_shroud_pending(|pending_cells| {
         let mut dummy_queued = false;
+        // The square address space is larger than the playfield diamond. Each row's
+        // x span is the same cells the containment test would keep, in the same order.
+        let exact_rows = diamond_rows_are_exact(size);
         for y in 0..side {
-            for x in 0..side {
-                if !crate::map::playfield::size_diamond_contains(
-                    size.0,
-                    size.1,
-                    (x as i16, y as i16),
-                ) {
+            let xs = if exact_rows {
+                diamond_xs(size, y, side)
+            } else {
+                0..side
+            };
+            for x in xs {
+                if !exact_rows
+                    && !crate::map::playfield::size_diamond_contains(
+                        size.0,
+                        size.1,
+                        (x as i16, y as i16),
+                    )
+                {
                     continue;
                 }
                 let cell = (x, y);
@@ -1622,3 +1658,32 @@ pub const SHROUD_EDGE_LUT: [u8; 256] = [
     0x09, 0x09, 0x0B, 0x0B, 0x16, 0x16, 0x0B, 0x0B,
     0x0D, 0x0D, 0xFE, 0xFE, 0x0D, 0x0D, 0xFE, 0xFE,
 ];
+
+#[cfg(test)]
+mod diamond_row_checks {
+    use super::{diamond_rows_are_exact, diamond_xs};
+
+    #[test]
+    fn each_row_span_is_the_diamond_containment_test() {
+        for (width, height) in [(0, 0), (1, 0), (4, 4), (50, 50), (128, 40), (200, 50), (-3, 8)] {
+            let size = (width, height);
+            assert!(diamond_rows_are_exact(size), "{width}x{height}");
+            let side = crate::map::cell_index::CellGrid::for_map_size(width, height).side();
+            for y in 0..side {
+                let xs = diamond_xs(size, y, side);
+                for x in 0..side {
+                    let inside = crate::map::playfield::size_diamond_contains(
+                        width,
+                        height,
+                        (x as i16, y as i16),
+                    );
+                    assert_eq!(
+                        xs.contains(&x),
+                        inside,
+                        "{width}x{height} cell ({x},{y}) side {side}"
+                    );
+                }
+            }
+        }
+    }
+}
