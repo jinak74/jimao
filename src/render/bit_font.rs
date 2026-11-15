@@ -801,20 +801,23 @@ impl BitFont {
             .map(|g| g.pixel_width as u32)
     }
 
-    fn native_width(&self, units: impl IntoIterator<Item = u16>) -> u32 {
-        let mut x: u32 = 0;
-        let mut count: u32 = 0;
-        for unit in units {
-            match unit {
-                TAB_UNIT => x = self.next_tab_stop(x),
-                CR_UNIT | LF_UNIT => {}
-                _ => {
-                    if let Some(w) = self.glyph_advance(u32::from(unit)) {
-                        x += w;
-                        count += 1;
-                    }
+    fn note_unit(&self, unit: u16, x: &mut u32, count: &mut u32) {
+        match unit {
+            TAB_UNIT => *x = self.next_tab_stop(*x),
+            CR_UNIT | LF_UNIT => {}
+            _ => {
+                if let Some(w) = self.glyph_advance(u32::from(unit)) {
+                    *x += w;
+                    *count += 1;
                 }
             }
+        }
+    }
+
+    fn native_width(&self, units: impl IntoIterator<Item = u16>) -> u32 {
+        let (mut x, mut count) = (0, 0);
+        for unit in units {
+            self.note_unit(unit, &mut x, &mut count);
         }
         x + count * self.char_spacing
     }
@@ -828,16 +831,23 @@ impl BitFont {
 
     pub fn truncate_to_width<'a>(&self, text: &'a str, fit_width: u32) -> Cow<'a, str> {
         if self.native(text) {
-            let mut utf16: Vec<u16> = text.encode_utf16().collect();
-            if self.native_width(utf16.iter().copied().take_while(|&u| u != 0)) <= fit_width {
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let measured = utf16.iter().position(|&unit| unit == 0).unwrap_or(utf16.len());
+            let mut widths = Vec::with_capacity(measured + 1);
+            widths.push(0);
+            let (mut x, mut count) = (0, 0);
+            for &unit in &utf16[..measured] {
+                self.note_unit(unit, &mut x, &mut count);
+                widths.push(x + count * self.char_spacing);
+            }
+            if widths[measured] <= fit_width {
                 return Cow::Borrowed(text);
             }
-            while !utf16.is_empty()
-                && self.native_width(utf16.iter().copied().take_while(|&u| u != 0)) > fit_width
-            {
-                utf16.pop();
+            let mut keep = measured;
+            while widths[keep] > fit_width {
+                keep -= 1;
             }
-            return Cow::Owned(String::from_utf16_lossy(&utf16));
+            return Cow::Owned(String::from_utf16_lossy(&utf16[..keep]));
         }
         if self.text_width(text) <= fit_width {
             return Cow::Borrowed(text);
