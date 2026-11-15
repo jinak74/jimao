@@ -523,6 +523,25 @@ pub fn shrunk_region(rgba: &[u8], canvas: [u32; 2], scale: u32, size: [u32; 2]) 
         return None;
     }
     let mut out = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+    if scale == 1
+        && let Some(bytes) = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+    {
+        out.resize(bytes, 0);
+        let across = size[0] as usize;
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let at = (((y * width) + x) * 4) as usize;
+                if u32::from(rgba[at + 3]) * 2 >= 255 {
+                    let dest = (y as usize * across + x as usize) * 4;
+                    out[dest..dest + 3].copy_from_slice(&rgba[at..at + 3]);
+                    out[dest + 3] = 255;
+                }
+            }
+        }
+        return Some(out);
+    }
     for y in 0..size[1] {
         for x in 0..size[0] {
             let (mut covered, mut sum) = (0u32, [0u32; 3]);
