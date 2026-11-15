@@ -287,11 +287,17 @@ impl AudioIndex {
     }
 
     pub fn names_with_prefix(&self, prefix: &str) -> Vec<&str> {
-        self.entries
-            .iter()
-            .filter(|entry| starts_with_ascii_upper(&entry.name, prefix))
-            .map(|entry| entry.name.as_str())
-            .collect()
+        let start = self
+            .entries
+            .partition_point(|entry| stored_before_prefix(&entry.name, prefix));
+        let mut names = Vec::new();
+        for entry in &self.entries[start..] {
+            if !starts_with_ascii_upper(&entry.name, prefix) {
+                break;
+            }
+            names.push(entry.name.as_str());
+        }
+        names
     }
 
     pub fn is_empty(&self) -> bool {
@@ -316,6 +322,20 @@ fn cmp_stored_to_upper_suffix(stored: &str, query: &str, suffix: &[u8]) -> std::
         }
     }
     stored.len().cmp(&virtual_len)
+}
+
+fn stored_before_prefix(stored: &str, prefix: &str) -> bool {
+    let stored = stored.as_bytes();
+    let prefix = prefix.as_bytes();
+    let compared = stored.len().min(prefix.len());
+    for index in 0..compared {
+        match stored[index].cmp(&prefix[index].to_ascii_uppercase()) {
+            std::cmp::Ordering::Less => return true,
+            std::cmp::Ordering::Greater => return false,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    stored.len() < prefix.len()
 }
 
 fn starts_with_ascii_upper(stored: &str, prefix: &str) -> bool {
