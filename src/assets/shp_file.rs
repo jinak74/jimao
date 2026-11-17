@@ -279,15 +279,19 @@ impl ShpFile {
         }
 
         let frame: &ShpFrame = &self.frames[frame_index];
-        let pixel_count: usize = frame.frame_width as usize * frame.frame_height as usize;
-        let mut rgba: Vec<u8> = Vec::with_capacity(pixel_count * 4);
-
-        for &palette_index in &frame.pixels {
-            let color = palette.color(palette_index);
-            rgba.push(color.r);
-            rgba.push(color.g);
-            rgba.push(color.b);
-            rgba.push(if palette_index == 0 { 0 } else { 255 });
+        let mut table = [[0u8; 4]; 256];
+        for index in 0..256 {
+            let color = palette.color(index as u8);
+            table[index] = [
+                color.r,
+                color.g,
+                color.b,
+                if index == 0 { 0 } else { 255 },
+            ];
+        }
+        let mut rgba = vec![0u8; frame.pixels.len() * 4];
+        for (pixel, &palette_index) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&frame.pixels) {
+            *pixel = table[usize::from(palette_index)];
         }
 
         Ok(rgba)
