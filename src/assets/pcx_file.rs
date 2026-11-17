@@ -214,18 +214,33 @@ pub fn encode_direct_rgb(width: u16, height: u16, rgb: &[u8]) -> Result<Vec<u8>,
 }
 
 fn encode_rle_sampled(columns: usize, mut sample: impl FnMut(usize) -> u8, out: &mut Vec<u8>) {
+    if columns == 0 {
+        return;
+    }
     let mut index = 0usize;
-    while index < columns {
-        let value = sample(index);
+    let mut value = sample(0);
+    loop {
         let mut run = 1usize;
-        while index + run < columns && sample(index + run) == value && run < PCX_MAX_RUN {
+        let next = loop {
+            if run == PCX_MAX_RUN || index + run == columns {
+                break None;
+            }
+            let next = sample(index + run);
+            if next != value {
+                break Some(next);
+            }
             run += 1;
-        }
+        };
         if run > 1 || value & PCX_RUN_MARKER == PCX_RUN_MARKER {
             out.push(PCX_RUN_MARKER | run as u8);
         }
         out.push(value);
         index += run;
+        match next {
+            Some(next) => value = next,
+            None if index < columns => value = sample(index),
+            None => return,
+        }
     }
 }
 
