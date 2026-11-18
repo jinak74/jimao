@@ -13,17 +13,21 @@ pub(super) struct LitPixels {
 
 pub(super) fn of_outline(outline: &Outline, phase: [f32; 2]) -> LitPixels {
     let mut segments = segments(outline);
+    let (mut bottom, mut top) = (f32::MAX, f32::MIN);
+    let (mut left, mut right) = (f32::MAX, f32::MIN);
     for segment in &mut segments {
         segment[0] += phase[0];
         segment[2] += phase[0];
+        bottom = bottom.min(segment[1]).min(segment[3]);
+        top = top.max(segment[1]).max(segment[3]);
+        left = left.min(segment[0]).min(segment[2]);
+        right = right.max(segment[0]).max(segment[2]);
     }
-    let ys = segments.iter().flat_map(|s| [s[1], s[3]]);
-    let (bottom, top) = ys.fold((f32::MAX, f32::MIN), |(b, t), y| (b.min(y), t.max(y)));
     if bottom > top {
         return LitPixels { points: Vec::new() };
     }
     let rows = (phase[1] - top).floor() as i32..(phase[1] - bottom).ceil() as i32;
-    lit(&segments, rows, phase[1])
+    lit(&segments, rows, phase[1], left, right)
 }
 
 pub(super) fn scaled(lit: &LitPixels, scale: f32, phase: f32) -> Option<RasterGlyph> {
@@ -157,7 +161,13 @@ fn spans_at(
     }
 }
 
-pub(super) fn lit(segments: &[[f32; 4]], rows: Range<i32>, baseline: f32) -> LitPixels {
+pub(super) fn lit(
+    segments: &[[f32; 4]],
+    rows: Range<i32>,
+    baseline: f32,
+    left: f32,
+    right: f32,
+) -> LitPixels {
     let mut points = Vec::new();
     let mut crossings = Vec::new();
     let mut stretches = Vec::new();
@@ -173,8 +183,6 @@ pub(super) fn lit(segments: &[[f32; 4]], rows: Range<i32>, baseline: f32) -> Lit
             }
         }
     }
-    let xs = segments.iter().flat_map(|s| [s[0], s[2]]);
-    let (left, right) = xs.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
     for column in left.floor() as i32..right.ceil() as i32 {
         spans_at(
             segments,
