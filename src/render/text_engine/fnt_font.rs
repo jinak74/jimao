@@ -106,6 +106,8 @@ struct MergeScratch {
     next_open: Vec<(usize, usize, usize)>,
 
     runs: Vec<(usize, usize)>,
+
+    consumed: Vec<bool>,
 }
 
 impl PixelGlyph {
@@ -121,6 +123,7 @@ impl PixelGlyph {
             open,
             next_open,
             runs,
+            consumed,
         } = scratch;
         open.clear();
         let mut rects = Vec::new();
@@ -141,15 +144,25 @@ impl PixelGlyph {
                 }
             }
             next_open.clear();
+            consumed.clear();
+            consumed.resize(runs.len(), false);
             for &(x0, x1, top) in open.iter() {
-                if let Some(at) = runs.iter().position(|&run| run == (x0, x1)) {
-                    runs.remove(at);
+                let mut at = runs.partition_point(|run| *run < (x0, x1));
+                while consumed.get(at) == Some(&true) && runs.get(at) == Some(&(x0, x1)) {
+                    at += 1;
+                }
+                if runs.get(at) == Some(&(x0, x1)) {
+                    consumed[at] = true;
                     next_open.push((x0, x1, top));
                 } else {
                     rects.push([x0, x1, top, y]);
                 }
             }
-            next_open.extend(runs.iter().map(|&(x0, x1)| (x0, x1, y)));
+            for (at, &(x0, x1)) in runs.iter().enumerate() {
+                if !consumed[at] {
+                    next_open.push((x0, x1, y));
+                }
+            }
             std::mem::swap(open, next_open);
         }
         Self { px, width, rects }
