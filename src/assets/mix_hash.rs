@@ -1,11 +1,11 @@
 const CRC32_POLYNOMIAL: u32 = 0xEDB88320;
 
-static CRC32_TABLE: [u32; 256] = {
-    let mut table: [u32; 256] = [0u32; 256];
-    let mut i: usize = 0;
+static CRC32_SLICES: [[u32; 256]; 4] = {
+    let mut slices = [[0u32; 256]; 4];
+    let mut i = 0usize;
     while i < 256 {
-        let mut crc: u32 = i as u32;
-        let mut j: usize = 0;
+        let mut crc = i as u32;
+        let mut j = 0usize;
         while j < 8 {
             if crc & 1 != 0 {
                 crc = (crc >> 1) ^ CRC32_POLYNOMIAL;
@@ -14,26 +14,39 @@ static CRC32_TABLE: [u32; 256] = {
             }
             j += 1;
         }
-        table[i] = crc;
+        slices[0][i] = crc;
         i += 1;
     }
-    table
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = slices[0][i];
+        let mut slice = 1usize;
+        while slice < 4 {
+            crc = slices[0][(crc & 0xFF) as usize] ^ (crc >> 8);
+            slices[slice][i] = crc;
+            slice += 1;
+        }
+        i += 1;
+    }
+    slices
 };
 
 pub fn mix_hash(name: &str) -> i32 {
+    let bytes = name.as_bytes();
     let mut crc = 0xFFFF_FFFF;
-    let mut len = 0usize;
-    let mut fill = 0u8;
-    for byte in name.bytes() {
-        let upper = byte.to_ascii_uppercase();
-        if len % 4 == 0 {
-            fill = upper;
+    let mut block = [0u8; 64];
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let count = (bytes.len() - offset).min(block.len());
+        for (slot, &byte) in block[..count].iter_mut().zip(&bytes[offset..offset + count]) {
+            *slot = byte.to_ascii_uppercase();
         }
-        crc = crc32_step(crc, upper);
-        len += 1;
+        crc = crc32_update(crc, &block[..count]);
+        offset += count;
     }
-    let residue = len % 4;
+    let residue = bytes.len() % 4;
     if residue != 0 {
+        let fill = bytes[bytes.len() - residue].to_ascii_uppercase();
         crc = crc32_step(crc, residue as u8);
         let mut padded = residue + 1;
         while padded < 4 {
@@ -87,10 +100,18 @@ pub fn crc32(data: &[u8]) -> u32 {
 
 fn crc32_step(crc: u32, byte: u8) -> u32 {
     let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-    (crc >> 8) ^ CRC32_TABLE[index]
+    (crc >> 8) ^ CRC32_SLICES[0][index]
 }
 
-fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+fn crc32_update(mut crc: u32, mut data: &[u8]) -> u32 {
+    while let Some((word, rest)) = data.split_first_chunk::<4>() {
+        let word = u32::from_le_bytes(*word) ^ crc;
+        crc = CRC32_SLICES[3][(word & 0xFF) as usize]
+            ^ CRC32_SLICES[2][((word >> 8) & 0xFF) as usize]
+            ^ CRC32_SLICES[1][((word >> 16) & 0xFF) as usize]
+            ^ CRC32_SLICES[0][(word >> 24) as usize];
+        data = rest;
+    }
     for &byte in data {
         crc = crc32_step(crc, byte);
     }
