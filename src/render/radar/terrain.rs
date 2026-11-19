@@ -306,10 +306,10 @@ fn fill_raw_cell(
 #[derive(Debug, Clone)]
 struct RadarSampler {
     raw_width: i32,
-    x_step: f32,
     y_step: f32,
     normalization: f32,
     columns: Vec<SampleSpan>,
+    column_weights: Vec<Vec<X87Value>>,
     rows: Vec<SampleSpan>,
 }
 
@@ -366,16 +366,23 @@ impl RadarSampler {
         );
 
         let mut columns = Vec::with_capacity(usize::try_from(generated_width).unwrap_or(0));
+        let mut column_weights = Vec::with_capacity(columns.capacity());
         let mut x_start = 0.0f32;
         for _ in 0..generated_width {
             let x_end_extended = X87Chop53::add(load_f32(x_start), load_f32(x_step));
             let x_end = store_f32(x_end_extended);
-            columns.push(SampleSpan {
+            let span = SampleSpan {
                 start: x_start,
                 end: load_f32(x_end),
                 first: native_ftol(load_f32(x_start)).min(raw_width),
                 last: native_ftol(x_end_extended).wrapping_add(1).min(raw_width),
-            });
+            };
+            column_weights.push(
+                (span.first..span.last)
+                    .map(|source| span.weight(source, x_step))
+                    .collect(),
+            );
+            columns.push(span);
             x_start = x_end;
         }
         let mut rows = Vec::with_capacity(usize::try_from(generated_height).unwrap_or(0));
@@ -392,31 +399,46 @@ impl RadarSampler {
         }
         Self {
             raw_width,
-            x_step,
             y_step,
             normalization,
             columns,
+            column_weights,
             rows,
         }
     }
 
+    fn fill_row_weights(&self, row: SampleSpan, weights: &mut Vec<X87Value>) {
+        weights.clear();
+        weights.extend((row.first..row.last).map(|source| row.weight(source, self.y_step)));
+    }
+
     fn generate(&self, raw: &[[u8; 3]]) -> Vec<u16> {
         let mut output = Vec::with_capacity(self.columns.len() * self.rows.len());
+        let mut y_weights = Vec::new();
         for &row in &self.rows {
-            for &column in &self.columns {
-                output.push(self.sample(raw, column, row));
+            self.fill_row_weights(row, &mut y_weights);
+            for column in 0..self.columns.len() {
+                output.push(self.sample(raw, column, row, &y_weights));
             }
         }
         output
     }
 
-    fn sample(&self, raw: &[[u8; 3]], column: SampleSpan, row: SampleSpan) -> u16 {
+    fn sample(
+        &self,
+        raw: &[[u8; 3]],
+        column: usize,
+        row: SampleSpan,
+        y_weights: &[X87Value],
+    ) -> u16 {
+        let span = self.columns[column];
+        let x_weights = &self.column_weights[column];
         let normalization = load_f32(self.normalization);
         let mut accum = [X87Chop53::load_i32(0); 3];
-        for source_y in row.first..row.last {
-            let y_weight = row.weight(source_y, self.y_step);
-            for source_x in column.first..column.last {
-                let x_weight = column.weight(source_x, self.x_step);
+        for (dy, &y_weight) in y_weights.iter().enumerate() {
+            let source_y = row.first + dy as i32;
+            for (dx, &x_weight) in x_weights.iter().enumerate() {
+                let source_x = span.first + dx as i32;
                 let weight = X87Chop53::mul(X87Chop53::mul(x_weight, y_weight), normalization);
                 let sample = raw[(source_y * self.raw_width + source_x) as usize];
                 for channel in 0..3 {
@@ -438,10 +460,11 @@ impl RadarSampler {
     fn resample(&self, raw: &[[u8; 3]], output: &mut [u16], columns: Range<i32>, rows: Range<i32>) {
         let width = self.columns.len();
         let columns = Self::reaching(&self.columns, columns);
+        let mut y_weights = Vec::new();
         for row in Self::reaching(&self.rows, rows) {
+            self.fill_row_weights(self.rows[row], &mut y_weights);
             for column in columns.clone() {
-                output[row * width + column] =
-                    self.sample(raw, self.columns[column], self.rows[row]);
+                output[row * width + column] = self.sample(raw, column, self.rows[row], &y_weights);
             }
         }
     }
