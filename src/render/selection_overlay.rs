@@ -891,14 +891,26 @@ fn generate_solid_color(color: [u8; 4]) -> Vec<u8> {
     rgba
 }
 
+fn diamond_row_span(py: u32, width: u32, cx: f32, cy: f32, limit: f32) -> std::ops::Range<u32> {
+    let row_term = (py as f32 - cy).abs() / cy;
+    if row_term > limit {
+        return 0..0;
+    }
+    let half = (limit - row_term) * cx;
+    let left = ((cx - half).floor() as i32 - 1).max(0) as u32;
+    let right = ((cx + half).ceil() as i32 + 2).clamp(0, width as i32) as u32;
+    left.min(right)..right
+}
+
 fn generate_diamond_outline() -> Vec<u8> {
     let w: u32 = TILE_WIDTH as u32;
     let h: u32 = TILE_HEIGHT as u32;
     let cx: f32 = w as f32 / 2.0;
     let cy: f32 = h as f32 / 2.0;
+    let limit = 1.0 + 1.5 / cx;
     let mut rgba: Vec<u8> = vec![0u8; (w * h * 4) as usize];
     for py in 0..h {
-        for px in 0..w {
+        for px in diamond_row_span(py, w, cx, cy, limit) {
             let dist: f32 = (px as f32 - cx).abs() / cx + (py as f32 - cy).abs() / cy;
 
             let edge_dist: f32 = (dist - 1.0).abs() * cx;
@@ -922,11 +934,9 @@ fn generate_diamond_cell(color: [u8; 4]) -> Vec<u8> {
     let cy: f32 = (h as f32) / 2.0;
     let mut rgba: Vec<u8> = vec![0u8; (w * h * 4) as usize];
     for py in 0..h {
-        for px in 0..w {
-
+        for px in diamond_row_span(py, w, cx, cy, 1.0) {
             let dist: f32 = (px as f32 - cx).abs() / cx + (py as f32 - cy).abs() / cy;
             if dist <= 1.0 {
-
                 let edge_fade: f32 = ((1.0 - dist) * cx).min(1.0);
                 let alpha: u8 = (color[3] as f32 * edge_fade) as u8;
                 let idx: usize = ((py * w + px) * 4) as usize;
