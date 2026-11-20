@@ -312,16 +312,25 @@ pub(crate) fn mask_body(
     if body.len() != 65536 || width == 0 {
         return None;
     }
-    for (i, pixel) in pixels.iter_mut().enumerate() {
-        if *pixel == 0 {
-            continue;
+    let width = width as usize;
+    let mut start = 0usize;
+    let mut row = 0i32;
+    while start < pixels.len() {
+        let end = (start + width).min(pixels.len());
+        let y = 128 + offset[1] + row + body_offset[1];
+        if (0..256).contains(&y) {
+            for (column, pixel) in pixels[start..end].iter_mut().enumerate() {
+                if *pixel == 0 {
+                    continue;
+                }
+                let x = 128 + offset[0] + column as i32 + body_offset[0];
+                if (0..256).contains(&x) && body[(y * 256 + x) as usize] != 0 {
+                    *pixel = 0;
+                }
+            }
         }
-        let x = 128 + offset[0] + (i % width as usize) as i32 + body_offset[0];
-        let y = 128 + offset[1] + (i / width as usize) as i32 + body_offset[1];
-
-        if (0..256).contains(&x) && (0..256).contains(&y) && body[(y * 256 + x) as usize] != 0 {
-            *pixel = 0;
-        }
+        start = end;
+        row += 1;
     }
     Some(())
 }
