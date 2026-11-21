@@ -20,6 +20,35 @@ pub(crate) const INDEX_ADJUST: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 
 pub(crate) const MAX_STEP_INDEX: i32 = 0x58;
 
+const fn nibble_delta(step: i32, nibble: usize) -> i32 {
+    let code = (nibble as u8) & 0x07;
+    let mut diff = step >> 3;
+    if code & 0x04 != 0 {
+        diff += step;
+    }
+    if code & 0x02 != 0 {
+        diff += step >> 1;
+    }
+    if code & 0x01 != 0 {
+        diff += step >> 2;
+    }
+    if nibble & 0x08 != 0 { -diff } else { diff }
+}
+
+const NIBBLE_DELTA: [[i32; 16]; 89] = {
+    let mut table = [[0i32; 16]; 89];
+    let mut index = 0;
+    while index < STEP_TABLE.len() {
+        let mut nibble = 0;
+        while nibble < 16 {
+            table[index][nibble] = nibble_delta(STEP_TABLE[index], nibble);
+            nibble += 1;
+        }
+        index += 1;
+    }
+    table
+};
+
 #[derive(Clone, Copy)]
 pub(crate) struct ImaAdpcmState {
     index: i32,
@@ -40,31 +69,11 @@ impl ImaAdpcmState {
     }
 
     pub(crate) fn decode_nibble(&mut self, nibble: u8) -> i16 {
-        let step: i32 = STEP_TABLE[self.index as usize];
-        let code: u8 = nibble & 0x07;
-
-        let mut diff: i32 = step >> 3;
-        if code & 0x04 != 0 {
-            diff += step;
-        }
-        if code & 0x02 != 0 {
-            diff += step >> 1;
-        }
-        if code & 0x01 != 0 {
-            diff += step >> 2;
-        }
-
-        if nibble & 0x08 != 0 {
-            self.predicted -= diff;
-        } else {
-            self.predicted += diff;
-        }
-
+        let nibble = usize::from(nibble & 0x0F);
+        self.predicted += NIBBLE_DELTA[self.index as usize][nibble];
         self.predicted = self.predicted.clamp(-32768, 32767);
-
-        self.index += INDEX_ADJUST[code as usize];
+        self.index += INDEX_ADJUST[nibble & 7];
         self.index = self.index.clamp(0, MAX_STEP_INDEX);
-
         self.predicted as i16
     }
 }
