@@ -95,22 +95,30 @@ pub fn decode_rle_frame(data: &[u8], width: usize, height: usize) -> Result<Vec<
                 )));
             }
 
-            let byte = data[offset];
-            offset += 1;
-            if byte != 0 {
-                pixels[row_at + row_pixels] = byte;
-                row_pixels += 1;
+            if data[offset] == 0 {
+                offset += 1;
+                if offset >= line_end {
+                    return Err(parse_error(format!(
+                        "RLE scanline {row} ends inside a zero run"
+                    )));
+                }
+                let count = data[offset] as usize;
+                offset += 1;
+                row_pixels += count.min(width - row_pixels);
                 continue;
             }
 
-            if offset >= line_end {
-                return Err(parse_error(format!(
-                    "RLE scanline {row} ends inside a zero run"
-                )));
+            let room = width - row_pixels;
+            let stop = line_end.min(offset.saturating_add(room));
+            let mut end = offset + 1;
+            while end < stop && data[end] != 0 {
+                end += 1;
             }
-            let count = data[offset] as usize;
-            offset += 1;
-            row_pixels += count.min(width - row_pixels);
+            let count = end - offset;
+            pixels[row_at + row_pixels..row_at + row_pixels + count]
+                .copy_from_slice(&data[offset..end]);
+            row_pixels += count;
+            offset = end;
         }
 
         offset = line_end;
