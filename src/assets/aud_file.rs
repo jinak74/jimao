@@ -140,13 +140,11 @@ fn decode_ws_compressed_chunk(data: &[u8], out: &mut Vec<i16>) {
             0b01 => {
 
                 let count: usize = (byte & 0x3F) as usize;
-                for _ in 0..count {
-                    if i >= data.len() {
-                        break;
-                    }
-                    let raw: u8 = data[i];
-                    i += 1;
-
+                let available = count.min(data.len() - i);
+                let raws = &data[i..i + available];
+                i += available;
+                out.reserve(available);
+                for &raw in raws {
                     sample = ((raw as i16) - 128) * 256;
                     out.push(sample);
                 }
@@ -154,12 +152,11 @@ fn decode_ws_compressed_chunk(data: &[u8], out: &mut Vec<i16>) {
             0b10 => {
 
                 let count: usize = (byte & 0x3F) as usize;
-                for _ in 0..count {
-                    if i >= data.len() {
-                        break;
-                    }
-                    let raw: u8 = data[i];
-                    i += 1;
+                let available = count.min(data.len() - i);
+                let raws = &data[i..i + available];
+                i += available;
+                out.reserve(available.saturating_mul(2));
+                for &raw in raws {
                     let lo: i16 = ((raw & 0x0F) as i16) - 8;
                     let hi: i16 = (((raw >> 4) & 0x0F) as i16) - 8;
                     sample = sample.saturating_add(lo * 16);
