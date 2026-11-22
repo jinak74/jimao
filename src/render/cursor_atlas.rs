@@ -942,6 +942,63 @@ fn set_rgba(dst: &mut [u8], dst_width: u32, x: u32, y: u32, rgba: [u8; 4]) {
     dst[idx..idx + 4].copy_from_slice(&rgba);
 }
 
+fn blit_contained_rows(
+    dst: &mut [u8],
+    dst_width: u32,
+    src: &[u8],
+    src_width: u32,
+    src_height: u32,
+    dst_x: u32,
+    dst_y: u32,
+) -> bool {
+    let sw = src_width as usize;
+    let sh = src_height as usize;
+    if sw == 0 || sh == 0 {
+        return true;
+    }
+    let dw = dst_width as usize;
+    let dx = dst_x as usize;
+    let dy = dst_y as usize;
+    let Some(row_bytes) = sw.checked_mul(4) else {
+        return false;
+    };
+    let Some(src_bytes) = sh.checked_mul(row_bytes) else {
+        return false;
+    };
+    if src_bytes > src.len() {
+        return false;
+    }
+    let Some(right) = dx.checked_add(sw) else {
+        return false;
+    };
+    if right > dw {
+        return false;
+    }
+    let Some(last_y) = dy.checked_add(sh - 1) else {
+        return false;
+    };
+    let Some(last_x) = dx.checked_add(sw - 1) else {
+        return false;
+    };
+    let Some(end) = last_y
+        .checked_mul(dw)
+        .and_then(|cells| cells.checked_add(last_x))
+        .and_then(|cell| cell.checked_mul(4))
+        .and_then(|offset| offset.checked_add(4))
+    else {
+        return false;
+    };
+    if end > dst.len() {
+        return false;
+    }
+    for y in 0..sh {
+        let from = y * row_bytes;
+        let to = ((dy + y) * dw + dx) * 4;
+        dst[to..to + row_bytes].copy_from_slice(&src[from..from + row_bytes]);
+    }
+    true
+}
+
 fn blit_rgba(
     dst: &mut [u8],
     dst_width: u32,
@@ -951,6 +1008,9 @@ fn blit_rgba(
     dst_x: u32,
     dst_y: u32,
 ) {
+    if blit_contained_rows(dst, dst_width, src, src_width, src_height, dst_x, dst_y) {
+        return;
+    }
     for y in 0..src_height {
         for x in 0..src_width {
             let src_i = ((y * src_width + x) * 4) as usize;
