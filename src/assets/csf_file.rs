@@ -505,10 +505,22 @@ fn parse_value(data: &[u8], pos: usize, stored_key: &str) -> Result<(CsfText, us
 
 fn decode_csf_string(encoded: &[u8], stored_key: &str) -> CsfText {
     // Each stored byte is bitwise-not. Not of a little-endian pair is the not of the unit.
-    let pairs = encoded.as_chunks::<2>().0;
-    let mut units = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        units.push(!u16::from_le_bytes(*pair));
+    let pair_count = encoded.len() / 2;
+    let mut units = vec![0u16; pair_count];
+    let groups = pair_count / 4;
+    for (index, chunk) in encoded.chunks_exact(8).take(groups).enumerate() {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(chunk);
+        let raw = (!u64::from_le_bytes(word)).to_le_bytes();
+        let base = index * 4;
+        units[base] = u16::from_le_bytes([raw[0], raw[1]]);
+        units[base + 1] = u16::from_le_bytes([raw[2], raw[3]]);
+        units[base + 2] = u16::from_le_bytes([raw[4], raw[5]]);
+        units[base + 3] = u16::from_le_bytes([raw[6], raw[7]]);
+    }
+    for index in groups * 4..pair_count {
+        let at = index * 2;
+        units[index] = !u16::from_le_bytes([encoded[at], encoded[at + 1]]);
     }
     CsfText {
         value: String::from_utf16_lossy(&normalize_whitespace(&units)),
