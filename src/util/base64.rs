@@ -9,30 +9,76 @@
 )]
 
 pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    if input.is_ascii() {
+        decode_units(input.len(), input.bytes().map(ascii_unit))
+    } else {
+        decode_units(input.len(), input.chars().map(char_unit))
+    }
+}
+
+enum Unit {
+    Skip,
+    Pad,
+    Value(u8),
+    Bad(char),
+}
+
+fn ascii_unit(byte: u8) -> Unit {
+    if byte.is_ascii_whitespace() {
+        Unit::Skip
+    } else if byte == b'=' {
+        Unit::Pad
+    } else {
+        let value = SEXTET[usize::from(byte)];
+        if value < 64 {
+            Unit::Value(value)
+        } else {
+            Unit::Bad(char::from(byte))
+        }
+    }
+}
+
+fn char_unit(ch: char) -> Unit {
+    if ch.is_ascii_whitespace() {
+        Unit::Skip
+    } else if ch == '=' {
+        Unit::Pad
+    } else if let Some(value) = sextet(ch) {
+        Unit::Value(value)
+    } else {
+        Unit::Bad(ch)
+    }
+}
+
+fn decode_units(len: usize, units: impl Iterator<Item = Unit>) -> Result<Vec<u8>, String> {
     let mut group = [0u8; 4];
     let mut filled = 0usize;
     let mut sextets = 0usize;
     let mut padding = 0usize;
-    let mut output = Vec::with_capacity(input.len() / 4 * 3);
+    let mut output = Vec::with_capacity(len / 4 * 3);
 
-    for ch in input.chars() {
-        if ch.is_ascii_whitespace() {
-            continue;
-        }
-        if ch == '=' {
-            padding += 1;
-            continue;
-        }
-        if padding > 0 {
-            return Err("Invalid base64: data after padding".into());
-        }
-        let val = sextet(ch).ok_or_else(|| format!("Invalid base64 character: {ch:?}"))?;
-        group[filled] = val;
-        filled += 1;
-        sextets += 1;
-        if filled == 4 {
-            push_decoded(&mut output, &group, 3);
-            filled = 0;
+    for unit in units {
+        match unit {
+            Unit::Skip => continue,
+            Unit::Pad => {
+                padding += 1;
+                continue;
+            }
+            Unit::Bad(ch) => {
+                return Err(format!("Invalid base64 character: {ch:?}"));
+            }
+            Unit::Value(val) => {
+                if padding > 0 {
+                    return Err("Invalid base64: data after padding".into());
+                }
+                group[filled] = val;
+                filled += 1;
+                sextets += 1;
+                if filled == 4 {
+                    push_decoded(&mut output, &group, 3);
+                    filled = 0;
+                }
+            }
         }
     }
 
@@ -71,15 +117,30 @@ fn push_decoded(output: &mut Vec<u8>, group: &[u8; 4], bytes: usize) {
     }
 }
 
-fn sextet(ch: char) -> Option<u8> {
-    match ch {
-        'A'..='Z' => Some(ch as u8 - b'A'),
-        'a'..='z' => Some(ch as u8 - b'a' + 26),
-        '0'..='9' => Some(ch as u8 - b'0' + 52),
-        '+' => Some(62),
-        '/' => Some(63),
-        _ => None,
+const SEXTET: [u8; 256] = {
+    let mut table = [0xFFu8; 256];
+    let mut index = 0u8;
+    while index < 26 {
+        table[(b'A' + index) as usize] = index;
+        table[(b'a' + index) as usize] = index + 26;
+        index += 1;
     }
+    index = 0;
+    while index < 10 {
+        table[(b'0' + index) as usize] = index + 52;
+        index += 1;
+    }
+    table[b'+' as usize] = 62;
+    table[b'/' as usize] = 63;
+    table
+};
+
+fn sextet(ch: char) -> Option<u8> {
+    let Ok(byte) = u8::try_from(u32::from(ch)) else {
+        return None;
+    };
+    let value = SEXTET[usize::from(byte)];
+    (value < 64).then_some(value)
 }
 
 pub(crate) fn packed_section_bytes(input: &str) -> impl Iterator<Item = u8> + '_ {
