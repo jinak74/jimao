@@ -119,19 +119,18 @@ fn decode_column(
                 ),
             });
         };
-        voxels.reserve(usize::from(count));
-
-        for (v, &[color_index, normal_index]) in (0..count).zip(span.as_chunks::<2>().0) {
-            let vz: u8 = z.saturating_add(v);
-            if vz < size_z {
-                voxels.push(VxlVoxel {
-                    x,
-                    y,
-                    z: vz,
-                    color_index,
-                    normal_index,
-                });
-            }
+        let emit = usize::from(size_z.saturating_sub(z)).min(usize::from(count));
+        voxels.reserve(emit);
+        for (v, &[color_index, normal_index]) in
+            span.as_chunks::<2>().0.iter().enumerate().take(emit)
+        {
+            voxels.push(VxlVoxel {
+                x,
+                y,
+                z: z + v as u8,
+                color_index,
+                normal_index,
+            });
         }
 
         rest = after_span.get(1..).unwrap_or_default();
