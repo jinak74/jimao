@@ -145,6 +145,22 @@ impl VlcTable {
 
 #[inline]
 fn gather_bits(data: &[u8], mut bit_pos: usize, mut remaining: u32) -> u32 {
+    if remaining > 0 && remaining <= 32 {
+        let byte_idx = bit_pos >> 3;
+        let bit_in_byte = (bit_pos & 7) as u32;
+        let nbytes = ((bit_in_byte + remaining).div_ceil(8)) as usize;
+        if nbytes <= 8 && byte_idx.checked_add(nbytes).is_some_and(|end| end <= data.len()) {
+            let mut buf = [0u8; 8];
+            buf[..nbytes].copy_from_slice(&data[byte_idx..byte_idx + nbytes]);
+            let word = u64::from_le_bytes(buf);
+            let mask = if remaining == 32 {
+                u64::from(u32::MAX)
+            } else {
+                (1u64 << remaining) - 1
+            };
+            return ((word >> bit_in_byte) & mask) as u32;
+        }
+    }
     let mut result: u64 = 0;
     let mut shift: u32 = 0;
     while remaining > 0 {
