@@ -531,10 +531,12 @@ pub fn shrunk_region(rgba: &[u8], canvas: [u32; 2], scale: u32, size: [u32; 2]) 
         out.resize(bytes, 0);
         let across = size[0] as usize;
         for y in 0..size[1] {
+            let row = y * width;
+            let dest_row = y as usize * across * 4;
             for x in 0..size[0] {
-                let at = (((y * width) + x) * 4) as usize;
+                let at = ((row + x) * 4) as usize;
                 if u32::from(rgba[at + 3]) * 2 >= 255 {
-                    let dest = (y as usize * across + x as usize) * 4;
+                    let dest = dest_row + x as usize * 4;
                     out[dest..dest + 3].copy_from_slice(&rgba[at..at + 3]);
                     out[dest + 3] = 255;
                 }
@@ -543,11 +545,14 @@ pub fn shrunk_region(rgba: &[u8], canvas: [u32; 2], scale: u32, size: [u32; 2]) 
         return Some(out);
     }
     for y in 0..size[1] {
+        let row0 = y * scale;
         for x in 0..size[0] {
+            let col0 = x * scale;
             let (mut covered, mut sum) = (0u32, [0u32; 3]);
             for dy in 0..scale {
+                let row = (row0 + dy) * width;
                 for dx in 0..scale {
-                    let at = (((y * scale + dy) * width + x * scale + dx) * 4) as usize;
+                    let at = ((row + col0 + dx) * 4) as usize;
                     if u32::from(rgba[at + 3]) * 2 >= 255 {
                         covered += 1;
                         for channel in 0..3 {
