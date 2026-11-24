@@ -143,31 +143,29 @@ impl Sha256 {
             0xbef9_a3f7,
             0xc671_78f2,
         ];
-        let mut words = [0_u32; 64];
+        let mut words = [0_u32; 16];
         for (index, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
             words[index] = u32::from_be_bytes(*chunk);
         }
-        for index in 16..64 {
-            let s0 = words[index - 15].rotate_right(7)
-                ^ words[index - 15].rotate_right(18)
-                ^ (words[index - 15] >> 3);
-            let s1 = words[index - 2].rotate_right(17)
-                ^ words[index - 2].rotate_right(19)
-                ^ (words[index - 2] >> 10);
-            words[index] = words[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[index - 7])
-                .wrapping_add(s1);
-        }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
         for index in 0..64 {
+            if index >= 16 {
+                let earlier = words[(index - 15) & 15];
+                let recent = words[(index - 2) & 15];
+                let s0 = earlier.rotate_right(7) ^ earlier.rotate_right(18) ^ (earlier >> 3);
+                let s1 = recent.rotate_right(17) ^ recent.rotate_right(19) ^ (recent >> 10);
+                words[index & 15] = words[index & 15]
+                    .wrapping_add(s0)
+                    .wrapping_add(words[(index - 7) & 15])
+                    .wrapping_add(s1);
+            }
             let sum1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let choice = (e & f) ^ ((!e) & g);
             let temp1 = h
                 .wrapping_add(sum1)
                 .wrapping_add(choice)
                 .wrapping_add(K[index])
-                .wrapping_add(words[index]);
+                .wrapping_add(words[index & 15]);
             let sum0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let majority = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = sum0.wrapping_add(majority);
