@@ -398,7 +398,53 @@ fn diamond_byte_count(tile_width: u32, tile_height: u32) -> Result<usize, AssetE
             tile_height
         )));
     }
+    if let Some(counted) = diamond_byte_count_closed(tile_width, tile_height) {
+        return counted;
+    }
+    diamond_byte_count_walk(tile_width, tile_height)
+}
 
+fn diamond_byte_count_closed(
+    tile_width: u32,
+    tile_height: u32,
+) -> Option<Result<usize, AssetError>> {
+    let step = u64::from(DIAMOND_WIDTH_STEP);
+    let initial = u64::from(DIAMOND_INITIAL_WIDTH);
+    let height = u64::from(tile_height);
+    let half_minus_one = height / 2 - 1;
+    let fail_row = u64::from(tile_width) / step;
+    let budget = || {
+        invalid_tmp(format!(
+            "Tile {}x{} exceeds the {}-byte tile budget",
+            tile_width, tile_height, MAX_DECODED_TILE_BYTES
+        ))
+    };
+    if fail_row <= half_minus_one {
+        let prefix = fail_row
+            .checked_mul(fail_row.checked_add(1)?)?
+            .checked_mul(2)?;
+        if prefix > u64::try_from(MAX_DECODED_TILE_BYTES).ok()? {
+            return Some(Err(budget()));
+        }
+        let width = u32::try_from(fail_row.checked_mul(step)?.checked_add(initial)?).ok()?;
+        let row = u32::try_from(fail_row).ok()?;
+        return Some(Err(invalid_tmp(format!(
+            "Diamond row {} width {} exceeds tile width {}",
+            row, width, tile_width
+        ))));
+    }
+    let side = if height % 2 == 0 { height } else { height - 1 };
+    let Some(total_bytes) = side.checked_mul(side) else {
+        return Some(Err(budget()));
+    };
+    match usize::try_from(total_bytes) {
+        Ok(total) if total > MAX_DECODED_TILE_BYTES => Some(Err(budget())),
+        Ok(total) => Some(Ok(total)),
+        Err(_) => Some(Err(budget())),
+    }
+}
+
+fn diamond_byte_count_walk(tile_width: u32, tile_height: u32) -> Result<usize, AssetError> {
     let mut total: usize = 0;
     let mut row_width: u32 = DIAMOND_INITIAL_WIDTH;
     let half_minus_one: u32 = tile_height / 2 - 1;
